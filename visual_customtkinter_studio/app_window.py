@@ -54,6 +54,12 @@ class App(ctk.CTk):
         self.zoom = 100
         self._pending_drop: str | None = None
         self._ghost = None
+        # resizable Design/Code split
+        self.DEFAULT_EDITOR_H = 220
+        self.MIN_EDITOR_H = 120
+        self.MIN_CANVAS_H = 220
+        self.editor_height = self.DEFAULT_EDITOR_H
+        self._split_y = 0
 
         self._build_layout()
         self._bind_shortcuts()
@@ -94,12 +100,58 @@ class App(ctk.CTk):
         self.inspector = PropertiesPanel(main, self)
         self.inspector.grid(row=0, column=2, sticky="nsew", padx=(T.PAD, 0))
 
+        # draggable splitter between the design area and the code editor
+        self.splitter = ctk.CTkFrame(self, height=7, fg_color=T.BORDER, corner_radius=0)
+        self.splitter.grid(row=2, column=0, sticky="ew", padx=T.PAD)
+        grip = ctk.CTkLabel(self.splitter, text="⬌", text_color=T.TEXT_FAINT,
+                            font=(T.FONT_FAMILY, 8))
+        grip.place(relx=0.5, rely=0.5, anchor="center")
+        for w in (self.splitter, grip):
+            w.configure(cursor="sb_v_double_arrow")
+            w.bind("<Button-1>", self._splitter_press)
+            w.bind("<B1-Motion>", self._splitter_drag)
+            w.bind("<Double-Button-1>", lambda e: self._splitter_reset())
+            w.bind("<Enter>", lambda e: self.splitter.configure(fg_color=T.ACCENT))
+            w.bind("<Leave>", lambda e: self.splitter.configure(fg_color=T.BORDER))
+
         self.code_editor = CodeEditor(self, self)
-        self.code_editor.grid(row=2, column=0, sticky="ew", padx=T.PAD, pady=T.PAD)
+        self.code_editor.configure(height=self.editor_height)
+        self.code_editor.grid(row=3, column=0, sticky="nsew", padx=T.PAD, pady=(T.PAD_S, T.PAD_S))
 
         self.status = ctk.CTkLabel(self, text="Ready", anchor="w",
                                    text_color=T.TEXT_DIM, font=(T.FONT_FAMILY, 11))
-        self.status.grid(row=3, column=0, sticky="ew", padx=T.PAD, pady=(0, 6))
+        self.status.grid(row=4, column=0, sticky="ew", padx=T.PAD, pady=(0, 6))
+
+        self.bind("<Configure>", self._on_window_configure, add="+")
+
+    # --- design/code splitter -------------------------------------------
+    def _splitter_press(self, event):
+        self._split_y = event.y_root
+
+    def _splitter_drag(self, event):
+        dy = event.y_root - self._split_y
+        self._split_y = event.y_root
+        self._set_editor_height(self.editor_height - dy)   # drag up -> taller editor
+
+    def _set_editor_height(self, h):
+        total = self.winfo_height()
+        if total <= 1:
+            self.editor_height = max(self.MIN_EDITOR_H, int(h))
+            self.code_editor.configure(height=self.editor_height)
+            return
+        toolbar_h = self.toolbar.winfo_height() or 52
+        max_h = max(self.MIN_EDITOR_H, total - toolbar_h - 7 - 34 - self.MIN_CANVAS_H)
+        self.editor_height = max(self.MIN_EDITOR_H, min(int(h), max_h))
+        self.code_editor.configure(height=self.editor_height)
+
+    def _splitter_reset(self):
+        self._set_editor_height(self.DEFAULT_EDITOR_H)
+        self.set_status("Panel split reset")
+
+    def _on_window_configure(self, event):
+        if event.widget is self:
+            # keep the editor within bounds as the window resizes (position preserved)
+            self._set_editor_height(self.editor_height)
 
     def _panel(self, master, **kw):
         opts = dict(fg_color=T.BG_PANEL, corner_radius=T.RADIUS,
