@@ -41,7 +41,7 @@ DEFAULTS = {
 
 def register(reg):
     reg.register(
-        TYPE, "CTkFrame", (300, 200),
+        TYPE, "CTkFrame", (320, 240),
         defaults=dict(DEFAULTS),
         prop_schema=[
             prop_field("title", "Title", "text", widget_specific=True),
@@ -201,6 +201,7 @@ class _FileUpload(ctk.CTkFrame):
         self.on_change = on_change        # user hook: fn(list_of_paths)
         self.paths = []                   # validated selected paths
         self.last_error = ""
+        self.pack_propagate(False)        # keep the configured width/height
 
         if title:
             ctk.CTkLabel(self, text=title, font=ctk.CTkFont(weight="bold")).pack(

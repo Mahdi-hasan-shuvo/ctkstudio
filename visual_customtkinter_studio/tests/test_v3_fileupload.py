@@ -49,6 +49,12 @@ def test_instance_line_passes_config():
     ast.parse(src)
 
 
+def test_fileupload_disables_geometry_propagation():
+    # the component must keep its configured size (regression: it shrank to content)
+    src = generate_ui(_model(), REG)
+    assert "self.pack_propagate(False)" in src
+
+
 def test_component_not_injected_when_unused():
     m = ProjectModel()
     m.add(new_node("Button", "b", m.root_id, props={"text": "hi"}), m.root_id)

@@ -127,6 +127,7 @@ def generate(node, ident, parent_ref, indent, registry):
 
     if t == "Table":
         lines.append(f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h})")
+        lines.append(f"{indent}app.{ident}.grid_propagate(False)")   # keep intended size
         lines.append(f"{indent}app.{ident}.place(x={x}, y={y})")
         cols, rows = _sample_table(node)
         lines.append(f"{indent}_cols = {cols!r}")
@@ -140,6 +141,7 @@ def generate(node, ident, parent_ref, indent, registry):
 
     if t == "Navigation":
         lines.append(f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h})")
+        lines.append(f"{indent}app.{ident}.pack_propagate(False)")   # keep intended size
         lines.append(f"{indent}app.{ident}.place(x={x}, y={y})")
         title = node.props.get("title", "Menu")
         lines.append(f"{indent}ctk.CTkLabel(app.{ident}, text={title!r}, font=ctk.CTkFont(size=15, weight='bold')).pack(pady=(12, 8), padx=10)")
@@ -157,6 +159,7 @@ def _gen_picker(node, ident, parent_ref, indent, w, h, x, y):
     i2 = indent + "    "
     lines = [
         f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h}, fg_color='transparent')",
+        f"{indent}app.{ident}.pack_propagate(False)",   # keep intended size
         f"{indent}app.{ident}.place(x={x}, y={y})",
         f"{indent}app.{ident}_entry = ctk.CTkEntry(app.{ident}, placeholder_text={ph!r})",
         f"{indent}app.{ident}_entry.pack(side='left', fill='x', expand=True, padx=(0, 6))",
