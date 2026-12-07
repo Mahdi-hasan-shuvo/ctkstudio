@@ -25,7 +25,7 @@ from visual_customtkinter_studio.core import component_store
 from visual_customtkinter_studio.designer import grouping
 from visual_customtkinter_studio.designer.alignment import snap
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
-from visual_customtkinter_studio.core import code_generator, project_serializer
+from visual_customtkinter_studio.core import code_generator, project_serializer, importer
 from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
@@ -68,6 +68,7 @@ class App(ctk.CTk):
 
         callbacks = {
             "new": self.cmd_new, "open": self.cmd_open, "save": self.cmd_save,
+            "import": self.cmd_import_py,
             "undo": self.cmd_undo, "redo": self.cmd_redo,
             "preview": self.cmd_preview, "stop": self.cmd_stop,
             "export": self.cmd_export_single, "export_project": self.cmd_export_project,
@@ -358,6 +359,25 @@ class App(ctk.CTk):
         project_serializer.save(self.model, path)
         self.project_path = path
         self.set_status(f"Saved {os.path.basename(path)}")
+
+    def cmd_import_py(self):
+        path = filedialog.askopenfilename(filetypes=[("Python", "*.py"), ("All", "*.*")])
+        if not path:
+            return
+        try:
+            code = open(path, encoding="utf-8").read()
+            model, report = importer.import_source(code, self.registry)   # never executes the file
+        except SyntaxError as e:
+            messagebox.showerror("Import failed", f"Could not parse the file:\n{e}")
+            self.set_status("Import failed: syntax error", error=True)
+            return
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e))
+            return
+        self._load_model(model)
+        self.project_path = None
+        messagebox.showinfo("Import report", "\n".join(report))
+        self.set_status(report[0])
 
     def cmd_undo(self):
         self.history.undo()
