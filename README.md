@@ -30,7 +30,11 @@
 
 ## Install
 
-Needs Python 3.11 or newer.
+**Windows, no Python needed:** download `CTkStudio-…-windows-x64.zip` from the
+[latest release](https://github.com/Mahdi-hasan-shuvo/ctkstudio/releases/latest), extract it and run `CTkStudio.exe`.
+The file is not code-signed, so Windows may ask you to confirm the first start.
+
+**With pip,** on Python 3.11 or newer:
 
 ```bash
 pip install "ctkstudio[dnd] @ git+https://github.com/Mahdi-hasan-shuvo/ctkstudio"

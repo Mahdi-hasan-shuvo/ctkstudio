@@ -13,6 +13,11 @@ No. It needs Python and `customtkinter`. Install `tkinterdnd2` as well if the ap
 Yes. In a project export, edit `app.py` and leave `generated_ui.py` to the designer. In a single-file export, edit
 anything outside the `# region: generated` markers.
 
+## My project uses an extra package. Will preview find it?
+
+With the pip version, yes, if the package is installed in the same environment. The Windows download includes the standard
+library, CustomTkinter and tkinterdnd2 only, so use the pip version for projects that need other packages.
+
 ## Can I make an .exe?
 
 CTk Studio does not package apps. The exported code is normal CustomTkinter, so follow the

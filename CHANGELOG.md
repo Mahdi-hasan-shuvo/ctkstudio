@@ -2,7 +2,7 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may change behaviour.
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-07)
 
 First version prepared for release, under the name **CTk Studio** (previously Visual CustomTkinter Studio).
 
@@ -13,11 +13,14 @@ First version prepared for release, under the name **CTk Studio** (previously Vi
 - Draggable dividers, hideable panels, editor maximize, fullscreen
 - Zoom to fit, zoom at the pointer, snapping to the container
 - A warning before unsaved changes are discarded
-- `ctkstudio` command and installable package
+- `ctkstudio` command, installable package and a Windows app that needs no Python
 
 ### Changed
 - The canvas runs the generated code, so it matches exported apps
 - Only widgets that changed are redrawn
+
+### Security
+- Project files can no longer inject code through property names or grid positions
 
 ### Fixed
 - Custom imports and variables raised `NameError` inside methods

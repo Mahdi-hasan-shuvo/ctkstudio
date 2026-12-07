@@ -44,7 +44,8 @@ class PreviewEngine:
         self.stop()
         self._queue = queue.Queue()      # late output of the old process is dropped
         self._proc = subprocess.Popen(
-            [sys.executable, "-u", entry],
+            # the packaged .exe has no interpreter to call, so it runs the app itself
+            [sys.executable, "--run-app" if getattr(sys, "frozen", False) else "-u", entry],
             cwd=project_dir,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
