@@ -1,0 +1,24 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: System
+      placeholder: Windows 11, Python 3.12, CustomTkinter 5.2.2
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Output or traceback
+      render: text
+  - type: textarea
+    attributes:
+      label: Project
+      description: If you can, attach a small .vcts.json that shows the problem.

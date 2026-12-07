@@ -72,6 +72,9 @@ def from_dict(d: dict) -> ProjectModel:
             )
         except (KeyError, TypeError, ValueError) as e:
             raise ProjectLoadError(f"Malformed node in project file: {e}")
+        for key in ("x", "y", "width", "height", "row", "column"):
+            if not isinstance(node.geometry.get(key, 0), (int, float)):
+                raise ProjectLoadError(f"'{node.name}' has an invalid {key} in the project file")
         model.nodes[node.id] = node
 
     model.root_id = d["root_id"]

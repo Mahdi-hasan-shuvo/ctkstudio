@@ -1,4 +1,4 @@
-"""Entry point for Visual CustomTkinter Studio."""
+"""Entry point for CTk Studio."""
 from visual_customtkinter_studio.app_window import App
 
 

@@ -1,0 +1,143 @@
+{
+  "version": 2,
+  "settings": {
+    "title": "Word Counter",
+    "width": 640,
+    "height": 440,
+    "appearance": "dark",
+    "color_theme": "blue"
+  },
+  "root_id": "window",
+  "nodes": [
+    {
+      "id": "window",
+      "type": "Window",
+      "name": "App",
+      "parent_id": null,
+      "props": {},
+      "geometry": {
+        "manager": "root",
+        "x": 0,
+        "y": 0,
+        "width": 900,
+        "height": 600
+      },
+      "children": [
+        "heading",
+        "source",
+        "options",
+        "results"
+      ]
+    },
+    {
+      "id": "heading",
+      "type": "Label",
+      "name": "heading",
+      "parent_id": "window",
+      "props": {
+        "text": "Word Counter",
+        "anchor": "w",
+        "font_size": 24,
+        "font_weight": "bold"
+      },
+      "geometry": {
+        "manager": "place",
+        "x": 30,
+        "y": 20,
+        "width": 300,
+        "height": 36
+      },
+      "children": []
+    },
+    {
+      "id": "source",
+      "type": "FilePicker",
+      "name": "source",
+      "parent_id": "window",
+      "props": {
+        "placeholder_text": "Choose a text file\u2026",
+        "button_text": "Browse",
+        "file_types": "Text files:*.txt;*.md | All files:*.*"
+      },
+      "geometry": {
+        "manager": "place",
+        "x": 30,
+        "y": 70,
+        "width": 580,
+        "height": 40
+      },
+      "children": []
+    },
+    {
+      "id": "options",
+      "type": "Frame",
+      "name": "options",
+      "parent_id": "window",
+      "props": {
+        "corner_radius": 10
+      },
+      "geometry": {
+        "manager": "place",
+        "x": 30,
+        "y": 125,
+        "width": 580,
+        "height": 60
+      },
+      "children": [
+        "ignore_case",
+        "count_button"
+      ]
+    },
+    {
+      "id": "ignore_case",
+      "type": "Switch",
+      "name": "ignore_case",
+      "parent_id": "options",
+      "props": {
+        "text": "Ignore case"
+      },
+      "geometry": {
+        "manager": "place",
+        "x": 20,
+        "y": 16,
+        "width": 160,
+        "height": 28
+      },
+      "children": []
+    },
+    {
+      "id": "count_button",
+      "type": "Button",
+      "name": "count_button",
+      "parent_id": "options",
+      "props": {
+        "text": "Count words",
+        "command": "count_words"
+      },
+      "geometry": {
+        "manager": "place",
+        "x": 420,
+        "y": 14,
+        "width": 140,
+        "height": 32
+      },
+      "children": []
+    },
+    {
+      "id": "results",
+      "type": "Textbox",
+      "name": "results",
+      "parent_id": "window",
+      "props": {},
+      "geometry": {
+        "manager": "place",
+        "x": 30,
+        "y": 200,
+        "width": 580,
+        "height": 210
+      },
+      "children": []
+    }
+  ],
+  "custom_code": "from collections import Counter\nfrom pathlib import Path\n\n\ndef count_words(self):\n    path = Path(self.source_entry.get())\n    self.results.delete(\"1.0\", \"end\")\n    if not path.is_file():\n        self.results.insert(\"end\", \"Choose a file first.\")\n        return\n    text = path.read_text(encoding=\"utf-8\", errors=\"replace\")\n    if self.ignore_case.get():\n        text = text.lower()\n    words = text.split()\n    self.results.insert(\"end\", f\"{len(words)} words\\n\\n\")\n    for word, count in Counter(words).most_common(10):\n        self.results.insert(\"end\", f\"{count:>5}  {word}\\n\")\n"
+}

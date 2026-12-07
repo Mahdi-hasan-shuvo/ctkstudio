@@ -1,4 +1,4 @@
-"""The Visual CustomTkinter Studio IDE shell.
+"""The CTk Studio IDE shell.
 
 Owns the single source of truth (ProjectModel), the history manager, the
 widget registry, and the preview engine, and wires the five panes together:
@@ -225,7 +225,7 @@ class App(ctk.CTk):
 
     def update_title(self):
         name = os.path.basename(self.project_path) if self.project_path else "Untitled"
-        self.title(f"{'● ' if self.is_dirty() else ''}{name} — Visual CustomTkinter Studio")
+        self.title(f"{'● ' if self.is_dirty() else ''}{name} — CTk Studio")
 
     def _confirm_discard(self) -> bool:
         """True when it is safe to replace or close the current project."""

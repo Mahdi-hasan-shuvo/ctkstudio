@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ctkstudio"
+version = "0.3.0"
+description = "Visual drag-and-drop GUI builder for CustomTkinter that exports clean Python code"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Mahdi Hasan Shuvo" }]
+keywords = ["customtkinter", "tkinter", "gui-builder", "gui-designer", "python-gui", "drag-and-drop", "code-generator", "wysiwyg"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Win32 (MS Windows)",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Education",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Code Generators",
+    "Topic :: Software Development :: User Interfaces",
+]
+dependencies = ["customtkinter>=5.2.2,<6", "pygments>=2.0"]
+
+[project.optional-dependencies]
+dnd = ["tkinterdnd2>=0.3.0"]
+dev = ["pytest", "pillow", "tkinterdnd2>=0.3.0"]
+
+[project.gui-scripts]
+ctkstudio = "visual_customtkinter_studio.main:main"
+
+[project.urls]
+Homepage = "https://mahdi-hasan-shuvo.github.io/ctkstudio/"
+Repository = "https://github.com/Mahdi-hasan-shuvo/ctkstudio"
+Issues = "https://github.com/Mahdi-hasan-shuvo/ctkstudio/issues"
+Changelog = "https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/main/CHANGELOG.md"
+
+[tool.setuptools.packages.find]
+include = ["visual_customtkinter_studio*"]
+exclude = ["visual_customtkinter_studio.tests*"]
+
+[tool.pytest.ini_options]
+testpaths = ["visual_customtkinter_studio/tests"]

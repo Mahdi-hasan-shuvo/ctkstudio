@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CTk Studio: drag-and-drop GUI builder for CustomTkinter</title>
+<meta name="description" content="Free visual GUI designer for Python and CustomTkinter. Drag widgets onto a real canvas, write your code beside it, preview the app and export clean Python.">
+<link rel="canonical" href="https://mahdi-hasan-shuvo.github.io/ctkstudio/">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="CTk Studio: drag-and-drop GUI builder for CustomTkinter">
+<meta property="og:description" content="Free visual GUI designer for Python and CustomTkinter. Drag widgets onto a real canvas, write your code beside it, preview the app and export clean Python.">
+<meta property="og:url" content="https://mahdi-hasan-shuvo.github.io/ctkstudio/">
+<meta property="og:image" content="https://mahdi-hasan-shuvo.github.io/ctkstudio/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "CTk Studio",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows",
+  "description": "Free visual GUI designer for Python and CustomTkinter. Drag widgets onto a real canvas, write your code beside it, preview the app and export clean Python.",
+  "url": "https://mahdi-hasan-shuvo.github.io/ctkstudio/",
+  "image": "https://mahdi-hasan-shuvo.github.io/ctkstudio/assets/social-preview.png",
+  "screenshot": "https://mahdi-hasan-shuvo.github.io/ctkstudio/assets/screenshot.png",
+  "softwareVersion": "0.3.0",
+  "license": "https://opensource.org/license/mit",
+  "softwareRequirements": "Python 3.11 or newer",
+  "offers": {
+    "@type": "Offer",
+    "price": "0",
+    "priceCurrency": "USD"
+  },
+  "author": {
+    "@type": "Person",
+    "name": "Mahdi Hasan Shuvo",
+    "url": "https://mahdi-hasan-shuvo.github.io/",
+    "sameAs": [
+      "https://github.com/Mahdi-hasan-shuvo"
+    ]
+  }
+}
+</script>
+<style>
+:root { color-scheme: dark; --bg:#0d1220; --panel:#141b2b; --line:#2a3449; --text:#e6eaf2; --dim:#a3adc2; --blue:#3b82f6 }
+* { box-sizing: border-box }
+body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 "Segoe UI",system-ui,sans-serif }
+main, footer { max-width:1040px; margin:auto; padding:0 24px }
+header { max-width:1040px; margin:auto; padding:56px 24px 28px }
+h1 { font-size:clamp(2.1rem,5vw,3.3rem); line-height:1.12; margin:20px 0 14px; letter-spacing:-.02em; text-wrap:balance }
+h2 { font-size:1.6rem; margin:64px 0 12px }
+h3 { margin:0 0 4px; font-size:1.06rem }
+p { max-width:66ch }
+.lead { font-size:1.18rem; color:var(--dim) }
+a { color:#7fb0ff }
+.actions { display:flex; flex-wrap:wrap; gap:12px; margin-top:24px }
+.button { padding:11px 20px; border-radius:8px; border:1px solid var(--line); color:var(--text); text-decoration:none; font-weight:600 }
+.button.main { background:#2563eb; border-color:#2563eb; color:#fff }
+a:focus-visible { outline:3px solid #7fb0ff; outline-offset:3px }
+img { max-width:100%; height:auto; display:block; border-radius:10px; border:1px solid var(--line) }
+header img { border:0 }
+pre { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px 18px; overflow-x:auto; font:15px/1.6 Consolas,monospace }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:28px 36px }
+.grid p { margin:0; color:var(--dim) }
+figure { margin:0 } figcaption { color:var(--dim); font-size:.92rem; margin-top:8px }
+footer { margin-top:72px; padding-top:22px; padding-bottom:44px; border-top:1px solid var(--line); color:var(--dim); font-size:.95rem }
+</style>
+</head>
+<body>
+<header>
+  <img src="assets/logo.svg" width="72" height="72" alt="">
+  <h1>Design CustomTkinter apps by drag and drop</h1>
+  <p class="lead">CTk Studio is a free visual GUI builder for Python. Lay out the window, write the logic beside it, and
+  export plain code you own.</p>
+  <div class="actions">
+    <a class="button main" href="https://github.com/Mahdi-hasan-shuvo/ctkstudio">Get it on GitHub</a>
+    <a class="button" href="https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/HEAD/docs/user-guide.md">Read the guide</a>
+  </div>
+</header>
+<main>
+  <img src="assets/demo.gif" width="960" height="600" alt="Dragging a label, entry and button onto the canvas while the Python code updates">
+  <h2>Install</h2>
+  <p>You need Python 3.11 or newer.</p>
+  <pre>pip install "ctkstudio[dnd] @ git+https://github.com/Mahdi-hasan-shuvo/ctkstudio"
+ctkstudio</pre>
+  <h2>What you get</h2>
+  <div class="grid">
+    <div><h3>A canvas that tells the truth</h3><p>It runs the same code it exports, so the finished app looks like the design.</p></div>
+    <div><h3>Your own Python, side by side</h3><p>Write handlers in the built-in editor. Regenerating the interface never touches them.</p></div>
+    <div><h3>Preview in one key</h3><p>Press F5 to run the real app. Click a traceback line to jump to your code.</p></div>
+    <div><h3>22 widgets</h3><p>From buttons and entries to tabs, tables, file pickers and a drop zone for uploads.</p></div>
+    <div><h3>Reusable components</h3><p>Save a group of widgets once and use it in every project.</p></div>
+    <div><h3>Import existing code</h3><p>Rebuild a design from a CustomTkinter script. The script is parsed, never run.</p></div>
+  </div>
+  <h2>From design to app</h2>
+  <div class="grid">
+    <figure><img src="assets/screenshot.png" width="1280" height="800" loading="lazy" alt="The Word Counter example open in CTk Studio"><figcaption>The included Word Counter example</figcaption></figure>
+    <figure><img src="assets/exported-app.png" width="640" height="440" loading="lazy" alt="The exported Word Counter app showing word counts"><figcaption>The exported app, running on its own</figcaption></figure>
+  </div>
+  <h2>Before you start</h2>
+  <p>CTk Studio is in beta and tested on Windows 11. Layouts use fixed positions, so exported windows do not stretch. The
+  <a href="https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/HEAD/docs/faq.md">FAQ</a> covers the details.</p>
+</main>
+<footer>MIT licensed. Made by <a href="https://mahdi-hasan-shuvo.github.io/">Mahdi Hasan Shuvo</a>. An independent project,
+not affiliated with CustomTkinter.</footer>
+</body>
+</html>

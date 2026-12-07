@@ -1,0 +1,13 @@
+# CTk Studio
+
+> Free visual GUI designer for Python and CustomTkinter. Drag widgets onto a real canvas, write your code beside it, preview the app and export clean Python. MIT licensed, beta, Python 3.11+, tested on Windows 11.
+
+Exports either `app.py` plus `generated_ui.py`, or a single file. Exported apps depend on `customtkinter`, not on CTk
+Studio. Layouts use fixed positions.
+
+## Docs
+
+- [README](https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/HEAD/README.md): overview, install, first app, limits
+- [User guide](https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/HEAD/docs/user-guide.md): custom code rules, export behaviour, FileUpload API, shortcuts
+- [FAQ](https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/HEAD/docs/faq.md): common questions and errors
+- [Architecture](https://github.com/Mahdi-hasan-shuvo/ctkstudio/blob/HEAD/docs/architecture.md): how the code is organised

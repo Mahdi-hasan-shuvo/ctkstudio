@@ -1,6 +1,0 @@
-customtkinter>=5.2.0
-pygments>=2.0
-# Optional: enables external file drag-and-drop (Windows Explorer -> app) for the
-# FileUpload component, in both the builder and exported apps. Without it, the
-# component degrades gracefully to Browse + manual path entry.
-tkinterdnd2>=0.3.0
