@@ -1,0 +1,118 @@
+"""The project model: the single source of truth for a design.
+
+``ProjectModel`` owns every :class:`WidgetNode` keyed by id, plus an implicit
+root ``Window`` node and the app-level settings. All mutations go through its
+methods so that observers (the canvas, the inspector, the code view) can
+refresh, and so the history manager can wrap them as undoable commands.
+"""
+from __future__ import annotations
+
+import copy
+from typing import Callable, Optional
+
+from visual_customtkinter_studio.core.widget_node import WidgetNode, new_node
+
+
+class ProjectModel:
+    def __init__(self):
+        self.nodes: dict[str, WidgetNode] = {}
+        self._observers: list[Callable[[], None]] = []
+        root = new_node("Window", "App", None)
+        root.geometry = {"manager": "root", "x": 0, "y": 0, "width": 900, "height": 600}
+        self.root_id = root.id
+        self.nodes[root.id] = root
+        self.settings = {
+            "title": "My Application",
+            "width": 900,
+            "height": 600,
+            "appearance": "dark",
+            "color_theme": "blue",
+        }
+
+    # --- observers ---------------------------------------------------------
+    def subscribe(self, callback: Callable[[], None]):
+        self._observers.append(callback)
+
+    def _notify(self):
+        for cb in list(self._observers):
+            cb()
+
+    # --- queries -----------------------------------------------------------
+    def get(self, node_id: str) -> WidgetNode:
+        return self.nodes[node_id]
+
+    def children_of(self, node_id: str) -> list[WidgetNode]:
+        parent = self.nodes[node_id]
+        return [self.nodes[cid] for cid in parent.children if cid in self.nodes]
+
+    def is_container(self, node_id: str) -> bool:
+        node = self.nodes[node_id]
+        return node.type in ("Window", "Frame", "ScrollableFrame")
+
+    # --- mutations (each notifies) ----------------------------------------
+    def add(self, node: WidgetNode, parent_id: str):
+        node.parent_id = parent_id
+        self.nodes[node.id] = node
+        parent = self.nodes[parent_id]
+        if node.id not in parent.children:
+            parent.children.append(node.id)
+        self._notify()
+
+    def _collect_subtree(self, node_id: str) -> list[WidgetNode]:
+        out = [self.nodes[node_id]]
+        for cid in list(self.nodes[node_id].children):
+            if cid in self.nodes:
+                out.extend(self._collect_subtree(cid))
+        return out
+
+    def remove(self, node_id: str) -> list[WidgetNode]:
+        """Remove node and its whole subtree. Returns removed nodes."""
+        subtree = self._collect_subtree(node_id)
+        node = self.nodes[node_id]
+        if node.parent_id and node.parent_id in self.nodes:
+            parent = self.nodes[node.parent_id]
+            if node_id in parent.children:
+                parent.children.remove(node_id)
+        for n in subtree:
+            self.nodes.pop(n.id, None)
+        self._notify()
+        return subtree
+
+    def restore_subtree(self, nodes: list[WidgetNode], parent_id: str):
+        """Re-insert a previously removed subtree (used by undo)."""
+        for n in nodes:
+            self.nodes[n.id] = n
+        root = nodes[0]
+        parent = self.nodes.get(parent_id)
+        if parent is not None and root.id not in parent.children:
+            parent.children.append(root.id)
+        self._notify()
+
+    def move(self, node_id: str, x: int, y: int):
+        g = self.nodes[node_id].geometry
+        g["x"], g["y"] = x, y
+        self._notify()
+
+    def resize(self, node_id: str, width: int, height: int):
+        g = self.nodes[node_id].geometry
+        g["width"], g["height"] = width, height
+        self._notify()
+
+    def set_prop(self, node_id: str, key: str, value):
+        self.nodes[node_id].props[key] = value
+        self._notify()
+
+    def reparent(self, node_id: str, new_parent_id: str, x: int, y: int):
+        node = self.nodes[node_id]
+        if node.parent_id and node.parent_id in self.nodes:
+            old = self.nodes[node.parent_id]
+            if node_id in old.children:
+                old.children.remove(node_id)
+        node.parent_id = new_parent_id
+        self.nodes[new_parent_id].children.append(node_id)
+        node.geometry["x"], node.geometry["y"] = x, y
+        self._notify()
+
+    def set_settings(self, **kw):
+        self.settings.update(kw)
+        self._notify()
