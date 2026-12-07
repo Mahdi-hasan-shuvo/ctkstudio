@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 import tempfile
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 
 import customtkinter as ctk
 
@@ -19,9 +19,11 @@ from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.core.widget_registry import build_default_registry
 from visual_customtkinter_studio.core.project_model import ProjectModel
 from visual_customtkinter_studio.core.history_manager import (
-    HistoryManager, AddCommand, RemoveCommand, CompositeCommand,
+    HistoryManager, AddCommand, RemoveCommand, CompositeCommand, AddSubtreeCommand,
 )
+from visual_customtkinter_studio.core import component_store
 from visual_customtkinter_studio.designer import grouping
+from visual_customtkinter_studio.designer.alignment import snap
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
 from visual_customtkinter_studio.core import code_generator, project_serializer
 from visual_customtkinter_studio.core.widget_node import new_node
@@ -81,7 +83,8 @@ class App(ctk.CTk):
 
         self.library = WidgetLibrary(main, self.registry,
                                      on_begin_drag=self._on_palette_drag,
-                                     on_add=lambda t: self.add_widget(t))
+                                     on_add=self._library_add,
+                                     on_save_component=self.save_selected_as_component)
         self.library.grid(row=0, column=0, sticky="nsew", padx=(0, T.PAD))
 
         self.canvas_panel = DesignCanvas(main, self)
@@ -155,6 +158,7 @@ class App(ctk.CTk):
         self.bind("<Control-g>", lambda e: self.group_selected())
         self.bind("<Control-G>", lambda e: self.ungroup_selected())      # Ctrl+Shift+G
         self.bind("<Control-Shift-G>", lambda e: self.ungroup_selected())
+        self.bind("<Control-k>", lambda e: self.save_selected_as_component())
         self.bind_all("<B1-Motion>", self._global_motion, add="+")
         self.bind_all("<ButtonRelease-1>", self._global_release, add="+")
 
@@ -191,6 +195,36 @@ class App(ctk.CTk):
             return
         self.history.do(cmd)
         self.set_status("Ungrouped")
+
+    # --- custom components ------------------------------------------------
+    def save_selected_as_component(self):
+        sel = self.selected_id
+        if not sel or sel == self.model.root_id or sel not in self.model.nodes:
+            self.set_status("Select a widget to save as a component")
+            return
+        name = simpledialog.askstring("Save component", "Component name:", parent=self)
+        if not name:
+            return
+        template = component_store.capture(self.model, sel)
+        component_store.save_component(name, template)
+        if hasattr(self, "library"):
+            self.library.refresh_components()
+        self.set_status(f"Saved component '{name}'")
+
+    def add_component(self, name, x=60, y=60, parent_id=None):
+        try:
+            template = component_store.load_component(name)
+        except Exception as e:
+            self.set_status(f"Could not load component: {e}", error=True)
+            return None
+        parent_id = parent_id or self.model.root_id
+        nodes, root_id = component_store.instantiate(template, parent_id, name_factory=self._unique_name)
+        nodes[0].geometry["x"] = snap(x)
+        nodes[0].geometry["y"] = snap(y)
+        self.history.do(AddSubtreeCommand(self.model, nodes, parent_id))
+        self.canvas_panel.select(root_id)
+        self.set_status(f"Added component '{name}'")
+        return root_id
 
     def duplicate_selected(self):
         sel = self.selected_id
@@ -232,9 +266,16 @@ class App(ctk.CTk):
         self.set_status(f"Added {type_key}")
         return node
 
+    def _library_add(self, token):
+        if token.startswith("@component:"):
+            self.add_component(token.split(":", 1)[1])
+        else:
+            self.add_widget(token)
+
     def _on_palette_drag(self, type_key, event):
         self._pending_drop = type_key
-        self._make_ghost(type_key)
+        label = type_key.split(":", 1)[1] if type_key.startswith("@component:") else type_key
+        self._make_ghost(label)
 
     def _make_ghost(self, text):
         self._destroy_ghost()

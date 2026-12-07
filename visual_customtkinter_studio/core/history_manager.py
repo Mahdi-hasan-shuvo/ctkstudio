@@ -112,6 +112,22 @@ class ReparentCommand(Command):
         self.model.reparent(self.node_id, self.old_parent_id, *self.old_xy)
 
 
+class AddSubtreeCommand(Command):
+    """Insert a whole prebuilt subtree (e.g. an instantiated component)."""
+
+    def __init__(self, model, nodes, parent_id):
+        self.model = model
+        self.nodes = list(nodes)
+        self.parent_id = parent_id
+        self.root_id = nodes[0].id
+
+    def apply(self):
+        self.model.restore_subtree(self.nodes, self.parent_id)
+
+    def revert(self):
+        self.model.remove(self.root_id)
+
+
 class CompositeCommand(Command):
     """Several commands applied/undone as a single history entry."""
 

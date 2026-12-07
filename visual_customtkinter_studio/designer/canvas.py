@@ -448,6 +448,10 @@ class DesignCanvas(ctk.CTkFrame):
         ly = (canvas_y - self.OY) / self.scale
         lx, ly = max(0, lx), max(0, ly)
         parent_id, rx, ry = self._container_at(lx, ly)
+        if type_key.startswith("@component:"):
+            name = type_key.split(":", 1)[1]
+            self.app.add_component(name, snap(rx), snap(ry), parent_id)
+            return None
         spec = self.app.registry.get_spec(type_key)
         w, h = spec["default_size"]
         node = new_node(
