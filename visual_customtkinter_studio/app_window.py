@@ -25,6 +25,7 @@ from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
 from visual_customtkinter_studio.panels.properties_panel import PropertiesPanel
+from visual_customtkinter_studio.panels.code_editor import CodeEditor
 from visual_customtkinter_studio.designer.canvas import DesignCanvas
 
 
@@ -86,8 +87,8 @@ class App(ctk.CTk):
         self.inspector = PropertiesPanel(main, self)
         self.inspector.grid(row=0, column=2, sticky="nsew", padx=(T.PAD, 0))
 
-        self.bottom = self._build_editor_placeholder(self)
-        self.bottom.grid(row=2, column=0, sticky="ew", padx=T.PAD, pady=T.PAD)
+        self.code_editor = CodeEditor(self, self)
+        self.code_editor.grid(row=2, column=0, sticky="ew", padx=T.PAD, pady=T.PAD)
 
         self.status = ctk.CTkLabel(self, text="Ready", anchor="w",
                                    text_color=T.TEXT_DIM, font=(T.FONT_FAMILY, 11))
@@ -126,6 +127,8 @@ class App(ctk.CTk):
         self.toolbar.set_undo_redo(self.history.can_undo(), self.history.can_redo())
         if hasattr(self, "canvas_panel"):
             self.canvas_panel.rebuild()
+        if hasattr(self, "code_editor"):
+            self.code_editor.refresh_generated()
         self._refresh_inspector()
 
     def on_canvas_select(self, node_id):

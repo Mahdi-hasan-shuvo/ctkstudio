@@ -96,6 +96,20 @@ def test_font_props_fold_into_ctkfont():
     ast.parse(src)
 
 
+def test_app_injects_custom_code_into_user_region():
+    m = _one_button()
+    m.custom_code = "def greet(self):\n    print('hi', self.button)\n"
+    src = generate_app(m)
+    assert "def greet(self):" in src
+    ast.parse(src)
+
+
+def test_app_without_custom_code_still_runnable():
+    src = generate_app(_one_button())
+    assert "def setup(self):" in src
+    ast.parse(src)
+
+
 def test_single_file_preserves_user_code_outside_region():
     first = generate_single_file(_one_button(), REG, None)
     ast.parse(first)

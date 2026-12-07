@@ -117,21 +117,19 @@ def _build_body(model, registry, indent="    ") -> str:
         else:
             parent_ref = f"app.{idents.get(node.parent_id, 'app')}"
 
-        kwargs = _kwargs_for(node)
-        kw = (", " + ", ".join(kwargs)) if kwargs else ""
-        lines.append(f"{indent}app.{ident} = ctk.{ctk_class}({parent_ref}{kw})")
-
         g = node.geometry
+        # CTk widgets require width/height in the constructor, not in place()
+        size_kwargs = [f"width={int(g['width'])}", f"height={int(g['height'])}"]
+        kwargs = size_kwargs + _kwargs_for(node)
+        lines.append(f"{indent}app.{ident} = ctk.{ctk_class}({parent_ref}, {', '.join(kwargs)})")
+
         manager = g.get("manager", "place")
         if manager == "grid":
             lines.append(f"{indent}app.{ident}.grid(row={g.get('row', 0)}, column={g.get('column', 0)}, padx=4, pady=4)")
         elif manager == "pack":
             lines.append(f"{indent}app.{ident}.pack(padx=4, pady=4)")
         else:
-            lines.append(
-                f"{indent}app.{ident}.place(x={int(g['x'])}, y={int(g['y'])}, "
-                f"width={int(g['width'])}, height={int(g['height'])})"
-            )
+            lines.append(f"{indent}app.{ident}.place(x={int(g['x'])}, y={int(g['y'])})")
     if not lines:
         lines.append(f"{indent}pass")
     return "\n".join(lines)
@@ -150,13 +148,25 @@ def generate_ui(model, registry) -> str:
 
 
 def generate_app(model) -> str:
-    """Return the ``app.py`` source. Never regenerated once it exists."""
+    """Return the ``app.py`` source, injecting the user's custom code."""
+    import textwrap
+
     s = model.settings
     title = repr(s.get("title", "My Application"))
     width = int(s.get("width", 900))
     height = int(s.get("height", 600))
     appearance = repr(s.get("appearance", "dark"))
     theme = repr(s.get("color_theme", "blue"))
+
+    custom = (getattr(model, "custom_code", "") or "").strip()
+    if custom:
+        user_block = textwrap.indent(custom + "\n", "    ")
+    else:
+        user_block = (
+            "    def setup(self):\n"
+            '        """Runs once after the UI is built. Add startup logic here."""\n'
+            "        pass\n"
+        )
     return (
         "import customtkinter as ctk\n"
         "from generated_ui import build_ui\n\n\n"
@@ -168,12 +178,10 @@ def generate_app(model) -> str:
         f"        self.title({title})\n"
         f'        self.geometry("{width}x{height}")\n'
         "        build_ui(self)\n"
-        "        self.setup()\n\n"
-        "    # region: user-code\n"
-        "    # Your code lives here and is NEVER overwritten by the designer.\n"
-        "    def setup(self):\n"
-        "        \"\"\"Runs once after the UI is built. Add startup logic here.\"\"\"\n"
-        "        pass\n"
+        "        if hasattr(self, 'setup'):\n"
+        "            self.setup()\n\n"
+        "    # region: user-code  (your code — never overwritten by the designer)\n"
+        f"{user_block}"
         "    # endregion\n\n\n"
         'if __name__ == "__main__":\n'
         "    app = App()\n"
