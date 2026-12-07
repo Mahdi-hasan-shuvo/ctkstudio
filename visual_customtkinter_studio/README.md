@@ -36,6 +36,32 @@ is regenerated.
 
 Existing version-1 `.vcts.json` projects load unchanged.
 
+### FileUpload component
+
+A professional, reusable **FileUpload** widget (library → Input → *FileUpload*): a
+drop zone, Browse Files / Browse Folder / Clear buttons, file-name and full-path
+display, and manual path entry. It generates a self-contained `_FileUpload` class
+in the exported code with working `browse_file()`, `browse_multiple_files()`,
+`browse_folder()`, `on_file_drop()`, `clear_file()`, `validate_file()`, and
+`process_files()`, plus `get_path()` / `get_paths()`. Validation covers file
+existence, extension filtering, and max size. Configure it entirely in the
+inspector (title, placeholder, browse label, extensions, allow multiple/folders,
+external drag-drop, max size MB, and which displays/controls to show).
+
+**External drag-and-drop** (dragging files from Windows Explorer onto the
+component) uses `tkinterdnd2`: the adapter loads the `tkdnd` package onto the
+existing `CTk` root (the root is **not** replaced), so it coexists with
+CustomTkinter. If `tkinterdnd2` isn't installed at runtime, the component
+degrades gracefully to Browse + manual path entry. Wire your own processing with
+`self.<name>.on_change = self.handle_files` (or call `process_files(fn)`) in
+`app.py`.
+
+> Verified here (automated, in a subprocess): validation, single/multiple/folder
+> browse, `on_file_drop` with Windows backslash and braced spaced paths, clear,
+> `process_files`, and tkdnd registration on the CTk root. The **physical
+> Explorer drag gesture** can only be confirmed by you on a desktop — run the
+> exported app and drag a file onto the drop zone.
+
 ## Install
 
 ```bash

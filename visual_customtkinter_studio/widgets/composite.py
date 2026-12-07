@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import customtkinter as ctk
 
-COMPOSITE_TYPES = {"FilePicker", "FolderPicker", "Table", "Navigation"}
+COMPOSITE_TYPES = {"FilePicker", "FolderPicker", "Table", "Navigation", "FileUpload"}
 
 
 def is_composite(type_key: str) -> bool:
@@ -67,6 +67,9 @@ def _nav_items(node):
 # --------------------------------------------------------------------------
 def render(node, parent, registry):
     t = node.type
+    if t == "FileUpload":
+        from visual_customtkinter_studio.widgets import fileupload
+        return fileupload.render_preview(node, parent)
     if t in ("FilePicker", "FolderPicker"):
         return _render_picker(node, parent)
     if t == "Table":
@@ -114,6 +117,10 @@ def generate(node, ident, parent_ref, indent, registry):
     x, y = int(g["x"]), int(g["y"])
     t = node.type
     lines = []
+
+    if t == "FileUpload":
+        from visual_customtkinter_studio.widgets import fileupload
+        return fileupload.instance_line(node, ident, parent_ref, indent)
 
     if t in ("FilePicker", "FolderPicker"):
         return _gen_picker(node, ident, parent_ref, indent, w, h, x, y)
