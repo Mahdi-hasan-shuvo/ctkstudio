@@ -339,14 +339,21 @@ class App(ctk.CTk):
         # regenerate app.py (never freeze a stale copy with old handlers)
         code_generator.export_project(self.model, self.registry, d, overwrite_app=True)
         self.preview.start(d)
+        self._preview_err_nav = False
         self.set_status("Preview running…")
         self.after(400, self._poll_preview_errors)
 
     def _poll_preview_errors(self):
+        import re
         from visual_customtkinter_studio.core.preview_engine import summarize_error
         err = self.preview.poll_errors()
         if err:
             self.set_status("Preview error — " + summarize_error(err)[:140], error=True)
+            if not self._preview_err_nav:
+                m = re.search(r"line (\d+)", err)
+                if m and hasattr(self, "code_editor"):
+                    self.code_editor.show_error_line(m.group(1))
+                    self._preview_err_nav = True
         if self.preview.is_running():
             self.after(500, self._poll_preview_errors)
 
