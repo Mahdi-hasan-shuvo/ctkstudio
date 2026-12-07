@@ -73,3 +73,49 @@ def test_full_app_with_picker_parses():
     m = _model_with("FilePicker", {"multiple": True})
     ast.parse(generate_app(m))
     ast.parse(generate_ui(m, REG))
+
+
+# --- Phase 2 composites/containers ---------------------------------------
+def test_advanced_widgets_registered():
+    types = set(REG.list_types())
+    for t in ["Tabview", "ScrollableFrame", "Table", "Navigation"]:
+        assert t in types, t
+    assert "Advanced" in REG.categories()
+
+
+def test_tabview_generates_tabs_and_parents_children():
+    m = ProjectModel()
+    tv = new_node("Tabview", "tabs_1", m.root_id, props={"tabs": "One, Two"})
+    m.add(tv, m.root_id)
+    child = new_node("Button", "b1", tv.id, props={"text": "X"},
+                     geometry={"manager": "place", "x": 10, "y": 10, "width": 80, "height": 30, "slot": "Two"})
+    m.add(child, tv.id)
+    src = generate_ui(m, REG)
+    assert "app.tabs_1.add('One')" in src and "app.tabs_1.add('Two')" in src
+    assert "app.tabs_1.tab('Two')" in src       # child parented into its slot
+    ast.parse(src)
+
+
+def test_table_generates_grid():
+    m = _model_with("Table", {"columns": "A, B", "rows": "1:2 | 3:4"})
+    src = generate_ui(m, REG)
+    assert "_cols =" in src and ".grid(" in src
+    ast.parse(src)
+
+
+def test_navigation_generates_buttons():
+    m = _model_with("Navigation", {"title": "Nav", "items": "Home, Away"})
+    src = generate_ui(m, REG)
+    assert "'Home'" in src and "CTkButton" in src
+    ast.parse(src)
+
+
+def test_scrollableframe_is_container_and_parses():
+    m = ProjectModel()
+    sf = new_node("ScrollableFrame", "sf_1", m.root_id)
+    m.add(sf, m.root_id)
+    m.add(new_node("Label", "l1", sf.id, props={"text": "inside"}), sf.id)
+    src = generate_ui(m, REG)
+    assert "ctk.CTkScrollableFrame(app" in src
+    assert "ctk.CTkLabel(app.sf_1" in src        # child parented into the scroll frame
+    ast.parse(src)

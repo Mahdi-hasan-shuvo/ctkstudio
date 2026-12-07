@@ -49,7 +49,7 @@ class ProjectModel:
 
     def is_container(self, node_id: str) -> bool:
         node = self.nodes[node_id]
-        return node.type in ("Window", "Frame", "ScrollableFrame")
+        return node.type in ("Window", "Frame", "ScrollableFrame", "Tabview")
 
     # --- mutations (each notifies) ----------------------------------------
     def add(self, node: WidgetNode, parent_id: str):

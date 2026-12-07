@@ -24,7 +24,7 @@ GENERATED_BEGIN = "# region: generated"
 GENERATED_END = "# endregion"
 
 # props that are not real CTk constructor kwargs / handled specially
-_META_PROPS = {"font_family", "font_size", "font_weight", "command"}
+_META_PROPS = {"font_family", "font_size", "font_weight", "command", "tabs"}
 
 
 class GeneratedRegionError(Exception):
@@ -109,10 +109,9 @@ def _kwargs_for(node) -> list[str]:
     return parts
 
 
-def _tab_names(node) -> list[str]:
-    raw = node.props.get("tabs", "Tab 1, Tab 2")
-    names = [t.strip() for t in str(raw).split(",") if t.strip()]
-    return names or ["Tab 1"]
+def _tab_names(node) -> list:
+    from visual_customtkinter_studio.widgets import composite
+    return composite.tab_names(node)
 
 
 def _first_tab(node) -> str:

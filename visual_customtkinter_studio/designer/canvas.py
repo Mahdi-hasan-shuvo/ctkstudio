@@ -16,6 +16,7 @@ import customtkinter as ctk
 from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.designer.widget_renderer import render
 from visual_customtkinter_studio.designer.alignment import snap
+from visual_customtkinter_studio.widgets import composite
 from visual_customtkinter_studio.core.history_manager import AddCommand
 from visual_customtkinter_studio.core.widget_node import new_node
 
@@ -53,6 +54,7 @@ class DesignCanvas(ctk.CTkFrame):
         self.scale = 1.0
         self.OX, self.OY = MARGIN
         self._widgets: dict[str, ctk.CTkBaseClass] = {}
+        self._wrappers: dict[str, object] = {}
         self._items: dict[str, int] = {}
         self._parent_widget: dict[str, object] = {}
         self._drag = None
@@ -80,12 +82,13 @@ class DesignCanvas(ctk.CTkFrame):
 
     # --- rebuild ----------------------------------------------------------
     def rebuild(self):
-        for w in self._widgets.values():
+        for w in list(self._wrappers.values()) + list(self._widgets.values()):
             try:
                 w.destroy()
             except Exception:
                 pass
         self._widgets.clear()
+        self._wrappers.clear()
         self._items.clear()
         self._parent_widget.clear()
         self.canvas.delete("all")
@@ -117,31 +120,70 @@ class DesignCanvas(ctk.CTkFrame):
                                 fill=T.TEXT_FAINT, font=(T.FONT_FAMILY, 9))
 
     def _render_node(self, node, parent_widget):
-        parent = parent_widget if parent_widget is not None else self.canvas
-        widget = render(node, parent, self.app.registry)
-        self._widgets[node.id] = widget
-        self._parent_widget[node.id] = parent_widget
         g = node.geometry
         sw, sh = int(g["width"] * self.scale), int(g["height"] * self.scale)
+
         if parent_widget is None:
+            # Embed in a wrapper frame that is a direct child of the canvas, so
+            # complex CTk widgets (ScrollableFrame, Tabview) can be placed via
+            # create_window even though their own widget is nested internally.
+            wrapper = ctk.CTkFrame(self.canvas, fg_color="transparent")
+            widget = render(node, wrapper, self.app.registry)
+            self._mount_tabs(node, widget)
+            widget.pack(fill="both", expand=True)
             sx, sy = self.s2c(g["x"], g["y"])
-            item = self.canvas.create_window(sx, sy, anchor="nw", window=widget, width=sw, height=sh)
+            item = self.canvas.create_window(sx, sy, anchor="nw", window=wrapper, width=sw, height=sh)
             self._items[node.id] = item
+            self._wrappers[node.id] = wrapper
         else:
+            widget = render(node, parent_widget, self.app.registry)
+            self._mount_tabs(node, widget)
             try:
                 widget.configure(width=sw, height=sh)
             except Exception:
                 pass
             widget.place(x=int(g["x"] * self.scale), y=int(g["y"] * self.scale))
+
+        self._widgets[node.id] = widget
+        self._parent_widget[node.id] = parent_widget
         self._bind_widget(widget, node.id)
+
+        self._render_children(node, widget)
+
+    def _mount_tabs(self, node, widget):
+        if node.type == "Tabview":
+            for tab in composite.tab_names(node):
+                try:
+                    widget.add(tab)
+                except Exception:
+                    pass
+
+    def _render_children(self, node, widget):
         for child in self.model.children_of(node.id):
-            self._render_node(child, widget)
+            child_parent = widget
+            if node.type == "Tabview":
+                slot = child.geometry.get("slot") or composite.tab_names(node)[0]
+                try:
+                    child_parent = widget.tab(slot)
+                except Exception:
+                    child_parent = widget
+            self._render_node(child, child_parent)
 
     def _bind_widget(self, widget, node_id):
-        widget.bind("<ButtonPress-1>", lambda e, i=node_id: self._press(i, e), add="+")
-        widget.bind("<B1-Motion>", self._motion, add="+")
-        widget.bind("<ButtonRelease-1>", self._release, add="+")
-        for child in widget.winfo_children():
+        # Some CTk composites (e.g. CTkTabview) override bind() to raise
+        # NotImplementedError — skip those but still bind their children so the
+        # widget is selectable by clicking its interior.
+        try:
+            widget.bind("<ButtonPress-1>", lambda e, i=node_id: self._press(i, e), add="+")
+            widget.bind("<B1-Motion>", self._motion, add="+")
+            widget.bind("<ButtonRelease-1>", self._release, add="+")
+        except (NotImplementedError, Exception):
+            pass
+        try:
+            children = widget.winfo_children()
+        except Exception:
+            children = []
+        for child in children:
             self._bind_widget(child, node_id)
 
     # --- selection --------------------------------------------------------
@@ -279,12 +321,15 @@ class DesignCanvas(ctk.CTkFrame):
             self.app.history.do(_GeoEdit(self.model, r["id"], old, new))
 
     # --- drop from the widget library ------------------------------------
+    _CONTAINER_TYPES = ("Frame", "ScrollableFrame", "Tabview")
+
     def _container_at(self, lx, ly):
         for node in reversed(self.model.children_of(self.model.root_id)):
-            if node.type == "Frame":
+            if node.type in self._CONTAINER_TYPES:
                 g = node.geometry
                 if g["x"] <= lx <= g["x"] + g["width"] and g["y"] <= ly <= g["y"] + g["height"]:
-                    return node.id, lx - g["x"], ly - g["y"]
+                    # drop near the top of a Tabview/ScrollableFrame still lands inside
+                    return node.id, max(0, lx - g["x"]), max(0, ly - g["y"])
         return self.model.root_id, lx, ly
 
     def drop(self, type_key, canvas_x, canvas_y):
@@ -299,6 +344,13 @@ class DesignCanvas(ctk.CTkFrame):
             props=dict(spec["defaults"]),
             geometry={"manager": "place", "x": snap(rx), "y": snap(ry), "width": w, "height": h},
         )
+        # dropping into a Tabview records which tab (the visible one) it lands in
+        if parent_id != self.model.root_id and self.model.get(parent_id).type == "Tabview":
+            tv = self._widgets.get(parent_id)
+            try:
+                node.geometry["slot"] = tv.get()
+            except Exception:
+                node.geometry["slot"] = composite.tab_names(self.model.get(parent_id))[0]
         self.app.history.do(AddCommand(self.model, node, parent_id))
         self.select(node.id)
         return node

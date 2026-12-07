@@ -32,7 +32,7 @@ CLASSES = {
     "Tabview": ctk.CTkTabview,
 }
 
-_SKIP = {"command", "font_family", "font_size", "font_weight"}
+_SKIP = {"command", "font_family", "font_size", "font_weight", "tabs"}
 _INT_KEYS = {"from_", "to", "number_of_steps", "border_width", "corner_radius"}
 _SAFE_SUBSET = {"text", "placeholder_text"}
 

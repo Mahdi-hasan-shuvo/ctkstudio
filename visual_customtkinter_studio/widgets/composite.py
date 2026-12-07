@@ -17,6 +17,13 @@ def is_composite(type_key: str) -> bool:
     return type_key in COMPOSITE_TYPES
 
 
+def tab_names(node) -> list:
+    """Tab labels for a Tabview node (shared by canvas and code generator)."""
+    raw = node.props.get("tabs", "Tab 1, Tab 2")
+    names = [t.strip() for t in str(raw).split(",") if t.strip()]
+    return names or ["Tab 1"]
+
+
 # --------------------------------------------------------------------------
 # filetypes parsing  ("Images:*.png;*.jpg | All:*.*" -> [("Images","*.png *.jpg"),...])
 # --------------------------------------------------------------------------
