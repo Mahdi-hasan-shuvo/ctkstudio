@@ -65,12 +65,23 @@ def import_source(code: str, registry):
     order: list[str] = []            # widget attr-names in creation order
     specs: dict[str, dict] = {}      # name -> {type, parent, props, geo}
 
+    # assigns inside loops are not static widgets — skip + report them
+    loop_assigns = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.For, ast.While, ast.AsyncFor)):
+            for d in ast.walk(n):
+                if isinstance(d, ast.Assign):
+                    loop_assigns.add(id(d))
+
     def handle_assign(node):
         name = _owner_attr(node.targets[0]) if node.targets else None
         if not name or not isinstance(node.value, ast.Call):
             return
         cls = _ctk_class(node.value)
         if cls is None:
+            return
+        if id(node) in loop_assigns:
+            report.append(f"Skipped widget '{name}' created inside a loop (not a static widget)")
             return
         if cls not in CTK_TO_TYPE:
             report.append(f"Skipped unsupported widget {cls} ('{name}')")
@@ -98,6 +109,10 @@ def import_source(code: str, registry):
                 m = _owner_attr(kw.value)
                 if m:
                     props["command"] = m
+                continue
+            if isinstance(kw.value, ast.List) and kw.arg != "values":
+                # a list color/tuple etc. — don't flatten into a bogus string
+                report.append(f"Widget '{name}': skipped list value for '{kw.arg}'")
                 continue
             v = _literal(kw.value)
             if v is None:

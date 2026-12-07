@@ -170,7 +170,10 @@ class DesignCanvas(ctk.CTkFrame):
         for child in self.model.children_of(node.id):
             child_parent = widget
             if node.type == "Tabview":
-                slot = child.geometry.get("slot") or composite.tab_names(node)[0]
+                tabs = composite.tab_names(node)
+                slot = child.geometry.get("slot")
+                if slot not in tabs:
+                    slot = tabs[0]
                 try:
                     child_parent = widget.tab(slot)
                 except Exception:
@@ -284,10 +287,14 @@ class DesignCanvas(ctk.CTkFrame):
         elif node_id not in self.selected_ids:
             self.select(node_id)
         self.app.selected_id = self.selected_id
+        # when moving several, don't also shift a child whose parent is moving
+        from visual_customtkinter_studio.designer.grouping import prune_covered
+        movable = prune_covered(self.model, list(self.selected_ids)) if len(self.selected_ids) > 1 \
+            else [i for i in self.selected_ids if i in self.model.nodes]
         self._drag = {
             "xr": event.x_root, "yr": event.y_root, "moved": False,
             "orig": {i: (self.model.get(i).geometry["x"], self.model.get(i).geometry["y"])
-                     for i in self.selected_ids if i in self.model.nodes},
+                     for i in movable},
         }
 
     def _motion(self, event):

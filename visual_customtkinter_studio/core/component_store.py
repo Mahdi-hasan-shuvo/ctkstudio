@@ -7,6 +7,7 @@ projects. The store directory is overridable for tests.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -24,8 +25,11 @@ def _store_dir(store_dir=None):
 
 
 def _safe_filename(name: str) -> str:
+    # include a short hash of the exact display name so distinct names that
+    # sanitize to the same slug ("My Comp" vs "My/Comp") never collide.
     base = re.sub(r"[^\w.-]+", "_", name.strip()) or "component"
-    return base + ".json"
+    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+    return f"{base}.{digest}.json"
 
 
 # --- capture / instantiate ------------------------------------------------

@@ -168,6 +168,10 @@ class App(ctk.CTk):
                if i in self.model.nodes and i != self.model.root_id]
         if not ids and self.selected_id and self.selected_id in self.model.nodes:
             ids = [self.selected_id]
+        # drop any node whose ancestor is also selected — removing the ancestor
+        # already removes the whole subtree (else RemoveCommand hits a KeyError)
+        ids = grouping.prune_covered(self.model, ids)
+        ids = [i for i in ids if i != self.model.root_id]
         if not ids:
             return
         cmds = [RemoveCommand(self.model, i) for i in ids]
@@ -405,16 +409,12 @@ class App(ctk.CTk):
         self.after(400, self._poll_preview_errors)
 
     def _poll_preview_errors(self):
-        import re
         from visual_customtkinter_studio.core.preview_engine import summarize_error
         err = self.preview.poll_errors()
         if err:
+            # show the failing line + exception; don't jump the Custom Code view
+            # (the line number indexes the generated app.py, not the user fragment)
             self.set_status("Preview error — " + summarize_error(err)[:140], error=True)
-            if not self._preview_err_nav:
-                m = re.search(r"line (\d+)", err)
-                if m and hasattr(self, "code_editor"):
-                    self.code_editor.show_error_line(m.group(1))
-                    self._preview_err_nav = True
         if self.preview.is_running():
             self.after(500, self._poll_preview_errors)
 

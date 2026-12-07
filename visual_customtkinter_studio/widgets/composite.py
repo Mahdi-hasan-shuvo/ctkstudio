@@ -18,9 +18,16 @@ def is_composite(type_key: str) -> bool:
 
 
 def tab_names(node) -> list:
-    """Tab labels for a Tabview node (shared by canvas and code generator)."""
+    """Unique tab labels for a Tabview node (shared by canvas and code generator).
+
+    Duplicates are dropped (CTkTabview raises on a repeated tab name).
+    """
     raw = node.props.get("tabs", "Tab 1, Tab 2")
-    names = [t.strip() for t in str(raw).split(",") if t.strip()]
+    names = []
+    for t in str(raw).split(","):
+        t = t.strip()
+        if t and t not in names:
+            names.append(t)
     return names or ["Tab 1"]
 
 

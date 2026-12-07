@@ -16,6 +16,21 @@ from visual_customtkinter_studio.core.history_manager import (
 PAD = 8
 
 
+def prune_covered(model, ids):
+    """Drop any id whose ancestor is also in the set (keep only the top-most)."""
+    idset = set(ids)
+
+    def has_selected_ancestor(nid):
+        p = model.get(nid).parent_id
+        while p and p in model.nodes:
+            if p in idset:
+                return True
+            p = model.get(p).parent_id
+        return False
+
+    return [i for i in ids if i in model.nodes and not has_selected_ancestor(i)]
+
+
 def group_command(model, node_ids, name_factory):
     """Return (CompositeCommand, frame_node) grouping the given top-level ids,
     or (None, None) if fewer than two valid top-level nodes."""
@@ -41,16 +56,22 @@ def group_command(model, node_ids, name_factory):
 
 
 def ungroup_command(model, frame_id):
-    """Return a CompositeCommand that dissolves a group frame, or None."""
+    """Return a CompositeCommand that dissolves a group frame, or None.
+
+    Children move up to the frame's *actual* parent (not always the root) with
+    their positions offset by the frame's position within that parent, so an
+    ungroup of a nested frame keeps everything in place.
+    """
     if frame_id not in model.nodes:
         return None
     frame = model.get(frame_id)
     if frame.type != "Frame" or not frame.children:
         return None
+    target_parent = frame.parent_id or model.root_id
     fx, fy = frame.geometry["x"], frame.geometry["y"]
     cmds = []
     for child in model.children_of(frame_id):
-        cmds.append(ReparentCommand(model, child.id, model.root_id,
+        cmds.append(ReparentCommand(model, child.id, target_parent,
                                     fx + child.geometry["x"], fy + child.geometry["y"]))
     cmds.append(RemoveCommand(model, frame_id))
     return CompositeCommand(cmds)

@@ -141,6 +141,12 @@ def _build_body(model, registry, indent="    ") -> str:
     for node in _ordered_nodes(model):
         ident = safe_identifier(node.name, taken)
         idents[node.id] = ident
+        # reserve the derived attribute names a picker emits, so a later widget
+        # can't claim e.g. app.<ident>_entry and shadow the picker's field
+        if node.type in ("FilePicker", "FolderPicker"):
+            for suffix in ("_entry", "_button", "_files"):
+                taken.add(ident + suffix)
+            taken.add("browse_" + ident)
         spec = registry.get_spec(node.type)
         ctk_class = spec["ctk_class"]
 
@@ -151,7 +157,10 @@ def _build_body(model, registry, indent="    ") -> str:
             parent_node = model.get(node.parent_id)
             parent_ident = idents.get(node.parent_id, "app")
             if parent_node.type == "Tabview":
-                slot = node.geometry.get("slot") or _first_tab(parent_node)
+                tabs = _tab_names(parent_node)
+                slot = node.geometry.get("slot")
+                if slot not in tabs:            # stale/renamed tab -> fall back
+                    slot = tabs[0]
                 parent_ref = f"app.{parent_ident}.tab({slot!r})"
             else:
                 parent_ref = f"app.{parent_ident}"
