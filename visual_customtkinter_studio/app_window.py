@@ -24,6 +24,7 @@ from visual_customtkinter_studio.core import code_generator, project_serializer
 from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
+from visual_customtkinter_studio.panels.properties_panel import PropertiesPanel
 from visual_customtkinter_studio.designer.canvas import DesignCanvas
 
 
@@ -82,7 +83,7 @@ class App(ctk.CTk):
         self.canvas_panel = DesignCanvas(main, self)
         self.canvas_panel.grid(row=0, column=1, sticky="nsew")
 
-        self.inspector = self._build_inspector_placeholder(main)
+        self.inspector = PropertiesPanel(main, self)
         self.inspector.grid(row=0, column=2, sticky="nsew", padx=(T.PAD, 0))
 
         self.bottom = self._build_editor_placeholder(self)
@@ -132,8 +133,10 @@ class App(ctk.CTk):
         self._refresh_inspector()
 
     def _refresh_inspector(self):
-        # real inspector is installed in the next build step
-        pass
+        if not hasattr(self, "inspector"):
+            return
+        node = self.model.get(self.selected_id) if self.selected_id in self.model.nodes else None
+        self.inspector.show(node)
 
     # --- keyboard shortcuts ----------------------------------------------
     def _bind_shortcuts(self):
