@@ -167,6 +167,24 @@ def generate_app(model) -> str:
             '        """Runs once after the UI is built. Add startup logic here."""\n'
             "        pass\n"
         )
+
+    # Emit a stub for every widget command that the user has not defined yet,
+    # so the exported app always runs instead of crashing on a missing handler.
+    commands: list[str] = []
+    for node in model.nodes.values():
+        cmd = node.props.get("command")
+        if not cmd:
+            continue
+        ident = re.sub(r"\W+", "_", str(cmd).strip())
+        if ident and ident not in commands:
+            commands.append(ident)
+    for name in commands:
+        if f"def {name}(" not in custom:
+            user_block += (
+                f"\n    def {name}(self):\n"
+                f'        """TODO: implement {name}. Auto-stubbed by the designer."""\n'
+                "        pass\n"
+            )
     return (
         "import customtkinter as ctk\n"
         "from generated_ui import build_ui\n\n\n"

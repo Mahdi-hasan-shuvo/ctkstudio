@@ -104,6 +104,23 @@ def test_app_injects_custom_code_into_user_region():
     ast.parse(src)
 
 
+def test_app_emits_stub_for_undefined_command():
+    m = ProjectModel()
+    m.add(new_node("Button", "go", m.root_id, props={"text": "Go", "command": "do_it"}), m.root_id)
+    src = generate_app(m)          # no custom code defines do_it
+    assert "def do_it(self):" in src
+    ast.parse(src)
+
+
+def test_app_does_not_duplicate_defined_command():
+    m = ProjectModel()
+    m.add(new_node("Button", "go", m.root_id, props={"command": "handler"}), m.root_id)
+    m.custom_code = "def handler(self):\n    print('mine')\n"
+    src = generate_app(m)
+    assert src.count("def handler(self):") == 1
+    ast.parse(src)
+
+
 def test_app_without_custom_code_still_runnable():
     src = generate_app(_one_button())
     assert "def setup(self):" in src
