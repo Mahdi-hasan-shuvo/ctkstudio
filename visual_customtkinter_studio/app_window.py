@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
@@ -17,12 +18,13 @@ import customtkinter as ctk
 from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.core.widget_registry import build_default_registry
 from visual_customtkinter_studio.core.project_model import ProjectModel
-from visual_customtkinter_studio.core.history_manager import HistoryManager, AddCommand
+from visual_customtkinter_studio.core.history_manager import HistoryManager, AddCommand, RemoveCommand
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
 from visual_customtkinter_studio.core import code_generator, project_serializer
 from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
+from visual_customtkinter_studio.designer.canvas import DesignCanvas
 
 
 class App(ctk.CTk):
@@ -43,8 +45,11 @@ class App(ctk.CTk):
         self.export_dir: str | None = None
         self.selected_id: str | None = None
         self.zoom = 100
+        self._pending_drop: str | None = None
+        self._ghost = None
 
         self._build_layout()
+        self._bind_shortcuts()
         self.model.subscribe(self._on_model_changed)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._on_model_changed()
@@ -74,8 +79,8 @@ class App(ctk.CTk):
                                      on_add=lambda t: self.add_widget(t))
         self.library.grid(row=0, column=0, sticky="nsew", padx=(0, T.PAD))
 
-        self.center = self._build_center_placeholder(main)
-        self.center.grid(row=0, column=1, sticky="nsew")
+        self.canvas_panel = DesignCanvas(main, self)
+        self.canvas_panel.grid(row=0, column=1, sticky="nsew")
 
         self.inspector = self._build_inspector_placeholder(main)
         self.inspector.grid(row=0, column=2, sticky="nsew", padx=(T.PAD, 0))
@@ -118,6 +123,50 @@ class App(ctk.CTk):
     # --- model refresh ----------------------------------------------------
     def _on_model_changed(self):
         self.toolbar.set_undo_redo(self.history.can_undo(), self.history.can_redo())
+        if hasattr(self, "canvas_panel"):
+            self.canvas_panel.rebuild()
+        self._refresh_inspector()
+
+    def on_canvas_select(self, node_id):
+        self.selected_id = node_id
+        self._refresh_inspector()
+
+    def _refresh_inspector(self):
+        # real inspector is installed in the next build step
+        pass
+
+    # --- keyboard shortcuts ----------------------------------------------
+    def _bind_shortcuts(self):
+        self.bind("<Delete>", lambda e: self.delete_selected())
+        self.bind("<BackSpace>", lambda e: self.delete_selected())
+        self.bind("<Control-z>", lambda e: self.cmd_undo())
+        self.bind("<Control-y>", lambda e: self.cmd_redo())
+        self.bind("<Control-d>", lambda e: self.duplicate_selected())
+        self.bind("<Control-s>", lambda e: self.cmd_save())
+        self.bind_all("<B1-Motion>", self._global_motion, add="+")
+        self.bind_all("<ButtonRelease-1>", self._global_release, add="+")
+
+    def delete_selected(self):
+        sel = self.selected_id
+        if not sel or sel == self.model.root_id or sel not in self.model.nodes:
+            return
+        self.history.do(RemoveCommand(self.model, sel))
+        self.selected_id = None
+        self.set_status("Deleted widget")
+
+    def duplicate_selected(self):
+        sel = self.selected_id
+        if not sel or sel == self.model.root_id or sel not in self.model.nodes:
+            return
+        src = self.model.get(sel)
+        geo = dict(src.geometry)
+        geo["x"] = geo.get("x", 0) + 12
+        geo["y"] = geo.get("y", 0) + 12
+        node = new_node(src.type, self._unique_name(src.type), src.parent_id,
+                        props=dict(src.props), geometry=geo)
+        self.history.do(AddCommand(self.model, node, src.parent_id))
+        self.canvas_panel.select(node.id)
+        self.set_status("Duplicated widget")
 
     def set_status(self, text: str, error: bool = False):
         self.status.configure(text=text, text_color=T.DANGER if error else T.TEXT_DIM)
@@ -146,8 +195,52 @@ class App(ctk.CTk):
         return node
 
     def _on_palette_drag(self, type_key, event):
-        # overridden once the real canvas is installed (Task 7)
-        pass
+        self._pending_drop = type_key
+        self._make_ghost(type_key)
+
+    def _make_ghost(self, text):
+        self._destroy_ghost()
+        g = tk.Toplevel(self)
+        g.overrideredirect(True)
+        try:
+            g.attributes("-alpha", 0.9)
+        except Exception:
+            pass
+        tk.Label(g, text=f"  {text}  ", bg=T.ACCENT, fg="white",
+                 font=(T.FONT_FAMILY, 10)).pack()
+        self._ghost = g
+        self._move_ghost()
+
+    def _move_ghost(self):
+        if self._ghost is not None:
+            x = self.winfo_pointerx() + 12
+            y = self.winfo_pointery() + 14
+            try:
+                self._ghost.geometry(f"+{x}+{y}")
+            except Exception:
+                pass
+
+    def _destroy_ghost(self):
+        if self._ghost is not None:
+            try:
+                self._ghost.destroy()
+            except Exception:
+                pass
+            self._ghost = None
+
+    def _global_motion(self, event):
+        if self._pending_drop:
+            self._move_ghost()
+
+    def _global_release(self, event):
+        if not self._pending_drop:
+            return
+        type_key = self._pending_drop
+        self._pending_drop = None
+        self._destroy_ghost()
+        pos = self.canvas_panel.pointer_over_canvas()
+        if pos is not None:
+            self.canvas_panel.drop(type_key, pos[0], pos[1])
 
     # --- toolbar commands -------------------------------------------------
     def cmd_new(self):
@@ -255,7 +348,8 @@ class App(ctk.CTk):
         self._apply_zoom()
 
     def _apply_zoom(self):
-        pass  # real canvas honors zoom (Task 7)
+        if hasattr(self, "canvas_panel"):
+            self.canvas_panel.set_scale(self.zoom / 100.0)
 
     def _on_close(self):
         try:
