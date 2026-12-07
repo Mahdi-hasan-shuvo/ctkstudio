@@ -1,0 +1,92 @@
+"""Save/load a ProjectModel to a ``.vcts.json`` file.
+
+The on-disk format is a plain JSON document carrying a ``version``, the app
+``settings``, the flat list of ``nodes`` (each with id/type/name/parent_id/
+props/geometry/children), the ``root_id``, and any ``custom_code``. Loading an
+invalid, malformed, or version-mismatched file raises
+:class:`ProjectLoadError` so the caller can report it without losing the
+current session.
+"""
+from __future__ import annotations
+
+import json
+
+from visual_customtkinter_studio.core.project_model import ProjectModel
+from visual_customtkinter_studio.core.widget_node import WidgetNode
+
+FORMAT_VERSION = 1
+_REQUIRED_KEYS = {"version", "settings", "nodes", "root_id"}
+
+
+class ProjectLoadError(Exception):
+    """Raised when a project file cannot be loaded."""
+
+
+def _node_to_dict(n: WidgetNode) -> dict:
+    return {
+        "id": n.id,
+        "type": n.type,
+        "name": n.name,
+        "parent_id": n.parent_id,
+        "props": n.props,
+        "geometry": n.geometry,
+        "children": n.children,
+    }
+
+
+def to_dict(model: ProjectModel) -> dict:
+    return {
+        "version": FORMAT_VERSION,
+        "settings": model.settings,
+        "root_id": model.root_id,
+        "nodes": [_node_to_dict(n) for n in model.nodes.values()],
+        "custom_code": getattr(model, "custom_code", ""),
+    }
+
+
+def from_dict(d: dict) -> ProjectModel:
+    if not isinstance(d, dict) or not _REQUIRED_KEYS.issubset(d.keys()):
+        missing = _REQUIRED_KEYS - set(d.keys()) if isinstance(d, dict) else _REQUIRED_KEYS
+        raise ProjectLoadError(f"Project file is missing required keys: {sorted(missing)}")
+    if d.get("version") != FORMAT_VERSION:
+        raise ProjectLoadError(
+            f"Unsupported project version {d.get('version')!r} (expected {FORMAT_VERSION})"
+        )
+
+    model = ProjectModel()
+    model.nodes = {}
+    for nd in d["nodes"]:
+        try:
+            node = WidgetNode(
+                id=nd["id"], type=nd["type"], name=nd["name"],
+                parent_id=nd.get("parent_id"), props=dict(nd.get("props", {})),
+                geometry=dict(nd.get("geometry", {})), children=list(nd.get("children", [])),
+            )
+        except (KeyError, TypeError) as e:
+            raise ProjectLoadError(f"Malformed node in project file: {e}")
+        model.nodes[node.id] = node
+
+    model.root_id = d["root_id"]
+    if model.root_id not in model.nodes:
+        raise ProjectLoadError("Project file references a root_id with no matching node")
+    model.settings = dict(d["settings"])
+    model.custom_code = d.get("custom_code", "")
+    return model
+
+
+def save(model: ProjectModel, path: str, custom_code: str | None = None):
+    if custom_code is not None:
+        model.custom_code = custom_code
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(to_dict(model), f, indent=2)
+
+
+def load(path: str) -> ProjectModel:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError as e:
+        raise ProjectLoadError(f"Project file not found: {path}") from e
+    except json.JSONDecodeError as e:
+        raise ProjectLoadError(f"Project file is not valid JSON: {e}") from e
+    return from_dict(data)

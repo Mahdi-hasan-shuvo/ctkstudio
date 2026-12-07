@@ -28,6 +28,8 @@ class ProjectModel:
             "appearance": "dark",
             "color_theme": "blue",
         }
+        # user's custom Python for single-file mode; preserved across regen
+        self.custom_code = ""
 
     # --- observers ---------------------------------------------------------
     def subscribe(self, callback: Callable[[], None]):
