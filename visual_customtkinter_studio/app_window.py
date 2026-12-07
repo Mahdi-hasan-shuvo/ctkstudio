@@ -18,7 +18,10 @@ import customtkinter as ctk
 from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.core.widget_registry import build_default_registry
 from visual_customtkinter_studio.core.project_model import ProjectModel
-from visual_customtkinter_studio.core.history_manager import HistoryManager, AddCommand, RemoveCommand
+from visual_customtkinter_studio.core.history_manager import (
+    HistoryManager, AddCommand, RemoveCommand, CompositeCommand,
+)
+from visual_customtkinter_studio.designer import grouping
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
 from visual_customtkinter_studio.core import code_generator, project_serializer
 from visual_customtkinter_studio.core.widget_node import new_node
@@ -149,16 +152,45 @@ class App(ctk.CTk):
         self.bind("<Control-y>", lambda e: self.cmd_redo())
         self.bind("<Control-d>", lambda e: self.duplicate_selected())
         self.bind("<Control-s>", lambda e: self.cmd_save())
+        self.bind("<Control-g>", lambda e: self.group_selected())
+        self.bind("<Control-G>", lambda e: self.ungroup_selected())      # Ctrl+Shift+G
+        self.bind("<Control-Shift-G>", lambda e: self.ungroup_selected())
         self.bind_all("<B1-Motion>", self._global_motion, add="+")
         self.bind_all("<ButtonRelease-1>", self._global_release, add="+")
 
     def delete_selected(self):
-        sel = self.selected_id
-        if not sel or sel == self.model.root_id or sel not in self.model.nodes:
+        ids = [i for i in getattr(self.canvas_panel, "selected_ids", set())
+               if i in self.model.nodes and i != self.model.root_id]
+        if not ids and self.selected_id and self.selected_id in self.model.nodes:
+            ids = [self.selected_id]
+        if not ids:
             return
-        self.history.do(RemoveCommand(self.model, sel))
+        cmds = [RemoveCommand(self.model, i) for i in ids]
+        self.history.do(cmds[0] if len(cmds) == 1 else CompositeCommand(cmds))
         self.selected_id = None
-        self.set_status("Deleted widget")
+        self.canvas_panel.selected_ids = set()
+        self.set_status(f"Deleted {len(ids)} widget(s)")
+
+    def group_selected(self):
+        ids = list(getattr(self.canvas_panel, "selected_ids", set()))
+        cmd, frame = grouping.group_command(self.model, ids, self._unique_name)
+        if cmd is None:
+            self.set_status("Select 2+ top-level widgets to group")
+            return
+        self.history.do(cmd)
+        self.canvas_panel.select(frame.id)
+        self.set_status("Grouped")
+
+    def ungroup_selected(self):
+        sel = self.selected_id
+        if not sel:
+            return
+        cmd = grouping.ungroup_command(self.model, sel)
+        if cmd is None:
+            self.set_status("Select a group (frame) to ungroup")
+            return
+        self.history.do(cmd)
+        self.set_status("Ungrouped")
 
     def duplicate_selected(self):
         sel = self.selected_id

@@ -11,3 +11,48 @@ def snap(value: float, grid: int = GRID) -> int:
 
 def snap_point(x: float, y: float, grid: int = GRID) -> tuple[int, int]:
     return snap(x, grid), snap(y, grid)
+
+
+def guide_snaps(moving, others, threshold: int = 6):
+    """Snap a moving box to nearby sibling edges and report guide lines.
+
+    ``moving`` and each item of ``others`` is ``(x, y, w, h)``. Returns
+    ``(snapped_x, snapped_y, guides)`` where guides is a list of
+    ``("v", x)`` / ("h", y)`` lines to draw. Compares left/center/right (for
+    vertical guides) and top/center/bottom (for horizontal).
+    """
+    x, y, w, h = moving
+    v_edges = [x, x + w / 2.0, x + w]
+    h_edges = [y, y + h / 2.0, y + h]
+
+    best_vx = None
+    best_vd = threshold + 1
+    vguide = None
+    best_hy = None
+    best_hd = threshold + 1
+    hguide = None
+
+    for (ox, oy, ow, oh) in others:
+        for me in v_edges:
+            for oe in (ox, ox + ow / 2.0, ox + ow):
+                d = abs(me - oe)
+                if d < best_vd:
+                    best_vd = d
+                    best_vx = x + (oe - me)
+                    vguide = oe
+        for me in h_edges:
+            for oe in (oy, oy + oh / 2.0, oy + oh):
+                d = abs(me - oe)
+                if d < best_hd:
+                    best_hd = d
+                    best_hy = y + (oe - me)
+                    hguide = oe
+
+    snapped_x = int(round(best_vx)) if best_vx is not None else int(x)
+    snapped_y = int(round(best_hy)) if best_hy is not None else int(y)
+    guides = []
+    if vguide is not None:
+        guides.append(("v", int(round(vguide))))
+    if hguide is not None:
+        guides.append(("h", int(round(hguide))))
+    return snapped_x, snapped_y, guides

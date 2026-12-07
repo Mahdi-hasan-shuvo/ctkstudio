@@ -95,6 +95,38 @@ class SetPropCommand(Command):
         self.model.set_prop(self.node_id, self.key, self.old_value)
 
 
+class ReparentCommand(Command):
+    def __init__(self, model, node_id, new_parent_id, new_x, new_y):
+        self.model = model
+        self.node_id = node_id
+        self.new_parent_id = new_parent_id
+        self.new_xy = (new_x, new_y)
+        node = model.get(node_id)
+        self.old_parent_id = node.parent_id
+        self.old_xy = (node.geometry["x"], node.geometry["y"])
+
+    def apply(self):
+        self.model.reparent(self.node_id, self.new_parent_id, *self.new_xy)
+
+    def revert(self):
+        self.model.reparent(self.node_id, self.old_parent_id, *self.old_xy)
+
+
+class CompositeCommand(Command):
+    """Several commands applied/undone as a single history entry."""
+
+    def __init__(self, commands):
+        self.commands = list(commands)
+
+    def apply(self):
+        for c in self.commands:
+            c.apply()
+
+    def revert(self):
+        for c in reversed(self.commands):
+            c.revert()
+
+
 class HistoryManager:
     def __init__(self, model: ProjectModel):
         self.model = model
