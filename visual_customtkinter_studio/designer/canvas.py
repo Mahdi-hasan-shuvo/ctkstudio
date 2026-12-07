@@ -1,0 +1,323 @@
+"""The WYSIWYG design canvas (approach C).
+
+Real CustomTkinter widgets are embedded in a ``tk.Canvas`` via
+``create_window`` — so what you see is exactly what the exported app renders —
+while the canvas itself owns all interaction: selection, drag-to-move,
+8-handle resize, snap-to-grid, and drops from the widget library. Nested
+widgets (inside a Frame) are placed within their parent widget; selection
+geometry is read from the live widget, so it is correct at any nesting depth.
+"""
+from __future__ import annotations
+
+import tkinter as tk
+
+import customtkinter as ctk
+
+from visual_customtkinter_studio import theme as T
+from visual_customtkinter_studio.designer.widget_renderer import render
+from visual_customtkinter_studio.designer.alignment import snap
+from visual_customtkinter_studio.core.history_manager import AddCommand
+from visual_customtkinter_studio.core.widget_node import new_node
+
+HANDLE = 4  # half-size of a resize handle in px
+MARGIN = (40, 30)  # canvas inset where the "window" surface begins
+MIN_W, MIN_H = 20, 16
+
+
+class _GeoEdit:
+    """Undoable full-geometry change (covers move and resize from any handle)."""
+
+    def __init__(self, model, node_id, old: dict, new: dict):
+        self.model = model
+        self.node_id = node_id
+        self.old = dict(old)
+        self.new = dict(new)
+
+    def _set(self, geo):
+        g = self.model.get(self.node_id).geometry
+        g.update(geo)
+        self.model._notify()
+
+    def apply(self):
+        self._set(self.new)
+
+    def revert(self):
+        self._set(self.old)
+
+
+class DesignCanvas(ctk.CTkFrame):
+    def __init__(self, master, app):
+        super().__init__(master, fg_color=T.BG_PANEL, corner_radius=T.RADIUS,
+                         border_width=1, border_color=T.BORDER)
+        self.app = app
+        self.scale = 1.0
+        self.OX, self.OY = MARGIN
+        self._widgets: dict[str, ctk.CTkBaseClass] = {}
+        self._items: dict[str, int] = {}
+        self._parent_widget: dict[str, object] = {}
+        self._drag = None
+        self._resize = None
+        self.selected_id: str | None = None
+
+        header = ctk.CTkLabel(self, text="  DESIGN", anchor="w", text_color=T.TEXT_DIM,
+                              font=(T.FONT_FAMILY, 11, "bold"))
+        header.pack(fill="x", pady=(T.PAD, 2), padx=T.PAD)
+
+        self.canvas = tk.Canvas(self, bg=T.BG_CANVAS, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True, padx=T.PAD_S, pady=(0, T.PAD_S))
+        self.canvas.bind("<ButtonPress-1>", self._canvas_press)
+        self.canvas.bind("<B1-Motion>", self._motion)
+        self.canvas.bind("<ButtonRelease-1>", self._release)
+        self.canvas.bind("<Configure>", lambda e: self._draw_selection())
+
+    @property
+    def model(self):
+        return self.app.model
+
+    # --- coordinate mapping ----------------------------------------------
+    def s2c(self, x, y):
+        return self.OX + x * self.scale, self.OY + y * self.scale
+
+    # --- rebuild ----------------------------------------------------------
+    def rebuild(self):
+        for w in self._widgets.values():
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        self._widgets.clear()
+        self._items.clear()
+        self._parent_widget.clear()
+        self.canvas.delete("all")
+        self._draw_grid()
+        self._draw_window_outline()
+        for node in self.model.children_of(self.model.root_id):
+            self._render_node(node, None)
+        if self.selected_id not in self.model.nodes:
+            self.selected_id = None
+        self._draw_selection()
+
+    def _draw_grid(self):
+        self.canvas.update_idletasks()
+        w = max(self.canvas.winfo_width(), 1200)
+        h = max(self.canvas.winfo_height(), 800)
+        step = int(20 * self.scale)
+        for x in range(self.OX, w, step):
+            self.canvas.create_line(x, self.OY, x, h, fill=T.BORDER_SOFT)
+        for y in range(self.OY, h, step):
+            self.canvas.create_line(self.OX, y, w, y, fill=T.BORDER_SOFT)
+
+    def _draw_window_outline(self):
+        ww = self.model.settings.get("width", 900)
+        wh = self.model.settings.get("height", 600)
+        x0, y0 = self.s2c(0, 0)
+        x1, y1 = self.s2c(ww, wh)
+        self.canvas.create_rectangle(x0, y0, x1, y1, outline=T.BORDER, width=2, fill="")
+        self.canvas.create_text(x0 + 2, y0 - 12, anchor="w", text=f"App window  {ww}×{wh}",
+                                fill=T.TEXT_FAINT, font=(T.FONT_FAMILY, 9))
+
+    def _render_node(self, node, parent_widget):
+        parent = parent_widget if parent_widget is not None else self.canvas
+        widget = render(node, parent, self.app.registry)
+        self._widgets[node.id] = widget
+        self._parent_widget[node.id] = parent_widget
+        g = node.geometry
+        sw, sh = int(g["width"] * self.scale), int(g["height"] * self.scale)
+        if parent_widget is None:
+            sx, sy = self.s2c(g["x"], g["y"])
+            item = self.canvas.create_window(sx, sy, anchor="nw", window=widget, width=sw, height=sh)
+            self._items[node.id] = item
+        else:
+            try:
+                widget.configure(width=sw, height=sh)
+            except Exception:
+                pass
+            widget.place(x=int(g["x"] * self.scale), y=int(g["y"] * self.scale))
+        self._bind_widget(widget, node.id)
+        for child in self.model.children_of(node.id):
+            self._render_node(child, widget)
+
+    def _bind_widget(self, widget, node_id):
+        widget.bind("<ButtonPress-1>", lambda e, i=node_id: self._press(i, e), add="+")
+        widget.bind("<B1-Motion>", self._motion, add="+")
+        widget.bind("<ButtonRelease-1>", self._release, add="+")
+        for child in widget.winfo_children():
+            self._bind_widget(child, node_id)
+
+    # --- selection --------------------------------------------------------
+    def select(self, node_id):
+        self.selected_id = node_id
+        self._draw_selection()
+        self.app.on_canvas_select(node_id)
+
+    def _canvas_press(self, event):
+        # a click that reaches the canvas itself = empty space = deselect
+        self.select(None)
+
+    def _draw_selection(self):
+        self.canvas.delete("overlay")
+        sel = self.selected_id
+        if not sel or sel not in self._widgets:
+            return
+        w = self._widgets[sel]
+        self.canvas.update_idletasks()
+        try:
+            x = w.winfo_rootx() - self.canvas.winfo_rootx()
+            y = w.winfo_rooty() - self.canvas.winfo_rooty()
+            bw, bh = w.winfo_width(), w.winfo_height()
+        except Exception:
+            return
+        self.canvas.create_rectangle(x - 1, y - 1, x + bw + 1, y + bh + 1,
+                                     outline=T.ACCENT, width=1, tags=("overlay",))
+        handles = {
+            "nw": (x, y), "n": (x + bw / 2, y), "ne": (x + bw, y),
+            "e": (x + bw, y + bh / 2), "se": (x + bw, y + bh),
+            "s": (x + bw / 2, y + bh), "sw": (x, y + bh), "w": (x, y + bh / 2),
+        }
+        for pos, (hx, hy) in handles.items():
+            hid = self.canvas.create_rectangle(
+                hx - HANDLE, hy - HANDLE, hx + HANDLE, hy + HANDLE,
+                fill=T.HANDLE_FILL, outline=T.HANDLE, width=1, tags=("overlay", "handle"))
+            self.canvas.tag_bind(hid, "<ButtonPress-1>", lambda e, p=pos: self._start_resize(p, e))
+            self.canvas.tag_bind(hid, "<Enter>", lambda e, p=pos: self.canvas.configure(cursor=_CURSORS.get(p, "")))
+            self.canvas.tag_bind(hid, "<Leave>", lambda e: self.canvas.configure(cursor=""))
+
+    # --- move -------------------------------------------------------------
+    def _press(self, node_id, event):
+        self.select(node_id)
+        g = self.model.get(node_id).geometry
+        self._drag = {"id": node_id, "xr": event.x_root, "yr": event.y_root,
+                      "ox": g["x"], "oy": g["y"], "moved": False}
+
+    def _motion(self, event):
+        if self._resize:
+            self._do_resize(event)
+            return
+        d = self._drag
+        if not d:
+            return
+        dx = (event.x_root - d["xr"]) / self.scale
+        dy = (event.y_root - d["yr"]) / self.scale
+        g = self.model.get(d["id"]).geometry
+        g["x"] = snap(d["ox"] + dx)
+        g["y"] = snap(d["oy"] + dy)
+        self._reposition(d["id"])
+        self._draw_selection()
+        d["moved"] = True
+
+    def _release(self, event):
+        if self._resize:
+            self._end_resize()
+            return
+        d = self._drag
+        self._drag = None
+        if d and d["moved"]:
+            g = self.model.get(d["id"]).geometry
+            new = dict(g)
+            old = dict(g, x=d["ox"], y=d["oy"])
+            g.update(old)  # rewind so history.apply writes the move once
+            self.app.history.do(_GeoEdit(self.model, d["id"], old, new))
+
+    def _reposition(self, node_id):
+        g = self.model.get(node_id).geometry
+        sw, sh = int(g["width"] * self.scale), int(g["height"] * self.scale)
+        if self._parent_widget.get(node_id) is None:
+            sx, sy = self.s2c(g["x"], g["y"])
+            self.canvas.coords(self._items[node_id], sx, sy)
+            self.canvas.itemconfigure(self._items[node_id], width=sw, height=sh)
+        else:
+            w = self._widgets[node_id]
+            try:
+                w.configure(width=sw, height=sh)
+            except Exception:
+                pass
+            w.place_configure(x=int(g["x"] * self.scale), y=int(g["y"] * self.scale))
+
+    # --- resize -----------------------------------------------------------
+    def _start_resize(self, pos, event):
+        if not self.selected_id:
+            return
+        g = self.model.get(self.selected_id).geometry
+        self._resize = {"id": self.selected_id, "pos": pos,
+                        "xr": event.x_root, "yr": event.y_root,
+                        "ox": g["x"], "oy": g["y"], "ow": g["width"], "oh": g["height"],
+                        "moved": False}
+        return "break"
+
+    def _do_resize(self, event):
+        r = self._resize
+        dx = (event.x_root - r["xr"]) / self.scale
+        dy = (event.y_root - r["yr"]) / self.scale
+        x, y, w, h = r["ox"], r["oy"], r["ow"], r["oh"]
+        pos = r["pos"]
+        if "e" in pos:
+            w = r["ow"] + dx
+        if "s" in pos:
+            h = r["oh"] + dy
+        if "w" in pos:
+            x = r["ox"] + dx
+            w = r["ow"] - dx
+        if "n" in pos:
+            y = r["oy"] + dy
+            h = r["oh"] - dy
+        w = max(MIN_W, w)
+        h = max(MIN_H, h)
+        g = self.model.get(r["id"]).geometry
+        g["x"], g["y"], g["width"], g["height"] = snap(x), snap(y), snap(w), snap(h)
+        self._reposition(r["id"])
+        self._draw_selection()
+        r["moved"] = True
+
+    def _end_resize(self):
+        r = self._resize
+        self._resize = None
+        if r and r["moved"]:
+            g = self.model.get(r["id"]).geometry
+            new = dict(g)
+            old = dict(g, x=r["ox"], y=r["oy"], width=r["ow"], height=r["oh"])
+            g.update(old)
+            self.app.history.do(_GeoEdit(self.model, r["id"], old, new))
+
+    # --- drop from the widget library ------------------------------------
+    def _container_at(self, lx, ly):
+        for node in reversed(self.model.children_of(self.model.root_id)):
+            if node.type == "Frame":
+                g = node.geometry
+                if g["x"] <= lx <= g["x"] + g["width"] and g["y"] <= ly <= g["y"] + g["height"]:
+                    return node.id, lx - g["x"], ly - g["y"]
+        return self.model.root_id, lx, ly
+
+    def drop(self, type_key, canvas_x, canvas_y):
+        lx = (canvas_x - self.OX) / self.scale
+        ly = (canvas_y - self.OY) / self.scale
+        lx, ly = max(0, lx), max(0, ly)
+        parent_id, rx, ry = self._container_at(lx, ly)
+        spec = self.app.registry.get_spec(type_key)
+        w, h = spec["default_size"]
+        node = new_node(
+            type_key, self.app._unique_name(type_key), parent_id,
+            props=dict(spec["defaults"]),
+            geometry={"manager": "place", "x": snap(rx), "y": snap(ry), "width": w, "height": h},
+        )
+        self.app.history.do(AddCommand(self.model, node, parent_id))
+        self.select(node.id)
+        return node
+
+    # --- used by toolbar zoom --------------------------------------------
+    def set_scale(self, scale: float):
+        self.scale = scale
+        self.rebuild()
+
+    def pointer_over_canvas(self):
+        px, py = self.winfo_pointerx(), self.winfo_pointery()
+        cx = px - self.canvas.winfo_rootx()
+        cy = py - self.canvas.winfo_rooty()
+        if 0 <= cx <= self.canvas.winfo_width() and 0 <= cy <= self.canvas.winfo_height():
+            return cx, cy
+        return None
+
+
+_CURSORS = {
+    "nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw",
+    "n": "size_ns", "s": "size_ns", "e": "size_we", "w": "size_we",
+}
