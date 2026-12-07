@@ -1,7 +1,20 @@
 """Tests for the subprocess preview engine (Task 5)."""
 import time
 
-from visual_customtkinter_studio.core.preview_engine import PreviewEngine
+from visual_customtkinter_studio.core.preview_engine import PreviewEngine, summarize_error
+
+
+def test_summarize_error_includes_line_and_exception():
+    text = ('Traceback (most recent call last):\n'
+            '  line 3:, in <module>\n'
+            '    raise ValueError("boom")\n'
+            'ValueError: boom\n')
+    s = summarize_error(text)
+    assert "line 3" in s and "ValueError: boom" in s
+
+
+def test_summarize_error_without_line_returns_exception():
+    assert summarize_error("NameError: x is not defined") == "NameError: x is not defined"
 
 
 def _write(dirpath, source):

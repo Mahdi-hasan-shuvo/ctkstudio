@@ -1,9 +1,12 @@
 """Tests for the code generator (Task 3)."""
 import ast
 
+import pytest
+
 from visual_customtkinter_studio.core.project_model import ProjectModel
 from visual_customtkinter_studio.core.widget_registry import build_default_registry
 from visual_customtkinter_studio.core.widget_node import new_node
+from visual_customtkinter_studio.core import code_generator as cg
 from visual_customtkinter_studio.core.code_generator import (
     generate_ui, generate_app, generate_single_file, safe_identifier,
 )
@@ -125,6 +128,41 @@ def test_app_without_custom_code_still_runnable():
     src = generate_app(_one_button())
     assert "def setup(self):" in src
     ast.parse(src)
+
+
+def test_command_with_bad_names_still_produces_valid_python():
+    for cmd in ["1handler", "return", "do it!", "class", "my-handler"]:
+        m = ProjectModel()
+        m.add(new_node("Button", "b", m.root_id, props={"command": cmd}), m.root_id)
+        ui = generate_ui(m, REG)
+        app = generate_app(m)
+        ast.parse(ui)   # call site must be valid
+        ast.parse(app)  # stub must be valid
+
+
+def test_preview_export_overwrites_app_with_new_custom_code(tmp_path):
+    m = _one_button()
+    cg.export_project(m, REG, str(tmp_path))            # first write
+    m.custom_code = "def extra(self):\n    return 7\n"
+    cg.export_project(m, REG, str(tmp_path), overwrite_app=True)
+    app_src = (tmp_path / "app.py").read_text(encoding="utf-8")
+    assert "def extra(self):" in app_src                # preview sees new code
+
+
+def test_export_default_preserves_existing_app(tmp_path):
+    m = _one_button()
+    cg.export_project(m, REG, str(tmp_path))
+    p = tmp_path / "app.py"
+    p.write_text(p.read_text(encoding="utf-8") + "\n# my hand edit\n", encoding="utf-8")
+    cg.export_project(m, REG, str(tmp_path))            # default: must NOT clobber
+    assert "# my hand edit" in p.read_text(encoding="utf-8")
+
+
+def test_single_file_missing_marker_raises_not_scaffolds():
+    first = generate_single_file(_one_button(), REG, None)
+    damaged = first.replace("# endregion", "# end-region")  # user broke a marker
+    with pytest.raises(cg.GeneratedRegionError):
+        generate_single_file(_two_same_name(), REG, damaged)
 
 
 def test_single_file_preserves_user_code_outside_region():

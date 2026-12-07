@@ -27,6 +27,24 @@ GENERATED_END = "# endregion"
 _META_PROPS = {"font_family", "font_size", "font_weight", "command"}
 
 
+class GeneratedRegionError(Exception):
+    """Raised when a single-file source to regenerate is missing its markers."""
+
+
+def command_ident(cmd) -> str:
+    """Sanitize a free-text command into a valid Python identifier (or '')."""
+    base = re.sub(r"\W+", "_", str(cmd or "").strip()).strip("_")
+    if not base:
+        return ""
+    if base[0].isdigit():
+        base = "cmd_" + base
+    if keyword.iskeyword(base):
+        base = base + "_"
+    if not base.isidentifier():
+        base = "cmd_" + re.sub(r"\W+", "_", base)
+    return base
+
+
 def safe_identifier(name: str, taken: set) -> str:
     """Return a valid, unique Python identifier derived from ``name``."""
     base = re.sub(r"\W+", "_", (name or "").strip()).strip("_")
@@ -81,11 +99,9 @@ def _kwargs_for(node) -> list[str]:
         parts.append(f"{key}={_format_value(value)}")
 
     # command wires to an app method (bare reference, not a string)
-    cmd = props.get("command")
+    cmd = command_ident(props.get("command"))
     if cmd:
-        cmd_ident = re.sub(r"\W+", "_", str(cmd).strip())
-        if cmd_ident:
-            parts.append(f"command=app.{cmd_ident}")
+        parts.append(f"command=app.{cmd}")
     return parts
 
 
@@ -172,10 +188,7 @@ def generate_app(model) -> str:
     # so the exported app always runs instead of crashing on a missing handler.
     commands: list[str] = []
     for node in model.nodes.values():
-        cmd = node.props.get("command")
-        if not cmd:
-            continue
-        ident = re.sub(r"\W+", "_", str(cmd).strip())
+        ident = command_ident(node.props.get("command"))
         if ident and ident not in commands:
             commands.append(ident)
     for name in commands:
@@ -218,7 +231,16 @@ def generate_single_file(model, registry, existing_source: str | None) -> str:
         f"{GENERATED_END}"
     )
 
-    if existing_source and GENERATED_BEGIN in existing_source and GENERATED_END in existing_source:
+    if existing_source and existing_source.strip():
+        if GENERATED_BEGIN not in existing_source or GENERATED_END not in existing_source:
+            # Never scaffold over a user's file that has lost its markers —
+            # that would destroy their code. Refuse and let the caller decide.
+            raise GeneratedRegionError(
+                "The existing file is missing its generated-region markers "
+                f"('{GENERATED_BEGIN}' / '{GENERATED_END}'), so it cannot be "
+                "regenerated without overwriting your code. Restore the markers "
+                "or export to a new file."
+            )
         pre, rest = existing_source.split(GENERATED_BEGIN, 1)
         _old, post = rest.split(GENERATED_END, 1)
         return pre + generated_region + post
@@ -242,12 +264,15 @@ def generate_single_file(model, registry, existing_source: str | None) -> str:
     )
 
 
-def export_project(model, registry, dest_dir, existing_app: str | None = None):
+def export_project(model, registry, dest_dir, existing_app: str | None = None,
+                   overwrite_app: bool = False):
     """Write generated_ui.py and app.py to ``dest_dir``.
 
     ``generated_ui.py`` is always (re)written. ``app.py`` is written only if it
     does not already exist on disk (or ``existing_app`` is None), so the user's
-    code is never clobbered.
+    hand-edited code is never clobbered — UNLESS ``overwrite_app`` is True, which
+    always regenerates app.py from the model (used for the throwaway preview
+    directory, where ``model.custom_code`` is the single source of truth).
     """
     os.makedirs(dest_dir, exist_ok=True)
     ui_path = os.path.join(dest_dir, "generated_ui.py")
@@ -255,6 +280,11 @@ def export_project(model, registry, dest_dir, existing_app: str | None = None):
 
     with open(ui_path, "w", encoding="utf-8") as f:
         f.write(generate_ui(model, registry))
+
+    if overwrite_app:
+        with open(app_path, "w", encoding="utf-8") as f:
+            f.write(generate_app(model))
+        return {"generated_ui": ui_path, "app": app_path}
 
     if existing_app is None and os.path.exists(app_path):
         existing_app = open(app_path, encoding="utf-8").read()

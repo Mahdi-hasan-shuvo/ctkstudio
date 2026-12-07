@@ -16,6 +16,21 @@ import sys
 import threading
 
 _TRACE_FILE_LINE = re.compile(r'File "[^"]*", line (\d+)')
+_LINE_REF = re.compile(r"line \d+")
+
+
+def summarize_error(text: str) -> str:
+    """Condense a captured traceback into 'line N: Exception: message'."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    exception = lines[-1].strip()
+    line_ref = ""
+    for ln in lines:
+        m = _LINE_REF.search(ln)
+        if m:
+            line_ref = m.group(0)
+    return f"{line_ref}: {exception}" if line_ref else exception
 
 
 class PreviewEngine:

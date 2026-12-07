@@ -53,23 +53,30 @@ def from_dict(d: dict) -> ProjectModel:
             f"Unsupported project version {d.get('version')!r} (expected {FORMAT_VERSION})"
         )
 
+    nodes = d["nodes"]
+    if not isinstance(nodes, list):
+        raise ProjectLoadError(f"Project 'nodes' must be a list, got {type(nodes).__name__}")
+
     model = ProjectModel()
     model.nodes = {}
-    for nd in d["nodes"]:
+    for nd in nodes:
         try:
             node = WidgetNode(
                 id=nd["id"], type=nd["type"], name=nd["name"],
                 parent_id=nd.get("parent_id"), props=dict(nd.get("props", {})),
                 geometry=dict(nd.get("geometry", {})), children=list(nd.get("children", [])),
             )
-        except (KeyError, TypeError) as e:
+        except (KeyError, TypeError, ValueError) as e:
             raise ProjectLoadError(f"Malformed node in project file: {e}")
         model.nodes[node.id] = node
 
     model.root_id = d["root_id"]
     if model.root_id not in model.nodes:
         raise ProjectLoadError("Project file references a root_id with no matching node")
-    model.settings = dict(d["settings"])
+    try:
+        model.settings = dict(d["settings"])
+    except (TypeError, ValueError) as e:
+        raise ProjectLoadError(f"Project 'settings' is not a valid mapping: {e}")
     model.custom_code = d.get("custom_code", "")
     return model
 

@@ -303,15 +303,18 @@ class App(ctk.CTk):
 
     def cmd_preview(self):
         d = self._ensure_export_dir()
-        code_generator.export_project(self.model, self.registry, d)
+        # preview dir is throwaway: model.custom_code is canonical, so always
+        # regenerate app.py (never freeze a stale copy with old handlers)
+        code_generator.export_project(self.model, self.registry, d, overwrite_app=True)
         self.preview.start(d)
         self.set_status("Preview running…")
         self.after(400, self._poll_preview_errors)
 
     def _poll_preview_errors(self):
+        from visual_customtkinter_studio.core.preview_engine import summarize_error
         err = self.preview.poll_errors()
         if err:
-            self.set_status(err.strip().splitlines()[-1][:120], error=True)
+            self.set_status("Preview error — " + summarize_error(err)[:140], error=True)
         if self.preview.is_running():
             self.after(500, self._poll_preview_errors)
 
@@ -333,7 +336,12 @@ class App(ctk.CTk):
         if not path:
             return
         existing = open(path, encoding="utf-8").read() if os.path.exists(path) else None
-        src = code_generator.generate_single_file(self.model, self.registry, existing)
+        try:
+            src = code_generator.generate_single_file(self.model, self.registry, existing)
+        except code_generator.GeneratedRegionError as e:
+            messagebox.showerror("Export aborted — your code was NOT overwritten", str(e))
+            self.set_status("Export aborted: generated-region markers missing", error=True)
+            return
         with open(path, "w", encoding="utf-8") as f:
             f.write(src)
         self.set_status(f"Exported {os.path.basename(path)}")

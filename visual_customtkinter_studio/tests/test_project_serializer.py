@@ -56,6 +56,18 @@ def test_load_non_json_raises(tmp_path):
         load(str(path))
 
 
+def test_from_dict_bad_nodes_raises():
+    with pytest.raises(ProjectLoadError):
+        from_dict({"version": 1, "settings": {}, "root_id": "x", "nodes": None})
+
+
+def test_from_dict_bad_settings_raises():
+    node = {"id": "x", "type": "Window", "name": "a", "parent_id": None,
+            "props": {}, "geometry": {}, "children": []}
+    with pytest.raises(ProjectLoadError):
+        from_dict({"version": 1, "settings": "oops", "root_id": "x", "nodes": [node]})
+
+
 def test_custom_code_preserved(tmp_path):
     m, _, _ = _sample()
     path = tmp_path / "proj.vcts.json"
