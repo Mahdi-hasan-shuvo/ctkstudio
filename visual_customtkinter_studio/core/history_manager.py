@@ -95,6 +95,54 @@ class SetPropCommand(Command):
         self.model.set_prop(self.node_id, self.key, self.old_value)
 
 
+class ReparentCommand(Command):
+    def __init__(self, model, node_id, new_parent_id, new_x, new_y):
+        self.model = model
+        self.node_id = node_id
+        self.new_parent_id = new_parent_id
+        self.new_xy = (new_x, new_y)
+        node = model.get(node_id)
+        self.old_parent_id = node.parent_id
+        self.old_xy = (node.geometry["x"], node.geometry["y"])
+
+    def apply(self):
+        self.model.reparent(self.node_id, self.new_parent_id, *self.new_xy)
+
+    def revert(self):
+        self.model.reparent(self.node_id, self.old_parent_id, *self.old_xy)
+
+
+class AddSubtreeCommand(Command):
+    """Insert a whole prebuilt subtree (e.g. an instantiated component)."""
+
+    def __init__(self, model, nodes, parent_id):
+        self.model = model
+        self.nodes = list(nodes)
+        self.parent_id = parent_id
+        self.root_id = nodes[0].id
+
+    def apply(self):
+        self.model.restore_subtree(self.nodes, self.parent_id)
+
+    def revert(self):
+        self.model.remove(self.root_id)
+
+
+class CompositeCommand(Command):
+    """Several commands applied/undone as a single history entry."""
+
+    def __init__(self, commands):
+        self.commands = list(commands)
+
+    def apply(self):
+        for c in self.commands:
+            c.apply()
+
+    def revert(self):
+        for c in reversed(self.commands):
+            c.revert()
+
+
 class HistoryManager:
     def __init__(self, model: ProjectModel):
         self.model = model

@@ -15,8 +15,9 @@ import customtkinter as ctk
 
 from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.designer.widget_renderer import render
-from visual_customtkinter_studio.designer.alignment import snap
-from visual_customtkinter_studio.core.history_manager import AddCommand
+from visual_customtkinter_studio.designer.alignment import snap, guide_snaps
+from visual_customtkinter_studio.widgets import composite
+from visual_customtkinter_studio.core.history_manager import AddCommand, CompositeCommand
 from visual_customtkinter_studio.core.widget_node import new_node
 
 HANDLE = 4  # half-size of a resize handle in px
@@ -53,11 +54,15 @@ class DesignCanvas(ctk.CTkFrame):
         self.scale = 1.0
         self.OX, self.OY = MARGIN
         self._widgets: dict[str, ctk.CTkBaseClass] = {}
+        self._wrappers: dict[str, object] = {}
         self._items: dict[str, int] = {}
         self._parent_widget: dict[str, object] = {}
         self._drag = None
         self._resize = None
+        self._marquee = None
+        self._pan = None
         self.selected_id: str | None = None
+        self.selected_ids: set = set()
 
         header = ctk.CTkLabel(self, text="  DESIGN", anchor="w", text_color=T.TEXT_DIM,
                               font=(T.FONT_FAMILY, 11, "bold"))
@@ -69,6 +74,10 @@ class DesignCanvas(ctk.CTkFrame):
         self.canvas.bind("<B1-Motion>", self._motion)
         self.canvas.bind("<ButtonRelease-1>", self._release)
         self.canvas.bind("<Configure>", lambda e: self._draw_selection())
+        # middle-mouse drag pans the canvas
+        self.canvas.bind("<ButtonPress-2>", self._pan_start)
+        self.canvas.bind("<B2-Motion>", self._pan_move)
+        self.canvas.bind("<ButtonRelease-2>", lambda e: setattr(self, "_pan", None))
 
     @property
     def model(self):
@@ -80,12 +89,13 @@ class DesignCanvas(ctk.CTkFrame):
 
     # --- rebuild ----------------------------------------------------------
     def rebuild(self):
-        for w in self._widgets.values():
+        for w in list(self._wrappers.values()) + list(self._widgets.values()):
             try:
                 w.destroy()
             except Exception:
                 pass
         self._widgets.clear()
+        self._wrappers.clear()
         self._items.clear()
         self._parent_widget.clear()
         self.canvas.delete("all")
@@ -93,8 +103,9 @@ class DesignCanvas(ctk.CTkFrame):
         self._draw_window_outline()
         for node in self.model.children_of(self.model.root_id):
             self._render_node(node, None)
+        self.selected_ids = {i for i in self.selected_ids if i in self.model.nodes}
         if self.selected_id not in self.model.nodes:
-            self.selected_id = None
+            self.selected_id = next(iter(self.selected_ids), None)
         self._draw_selection()
 
     def _draw_grid(self):
@@ -117,58 +128,132 @@ class DesignCanvas(ctk.CTkFrame):
                                 fill=T.TEXT_FAINT, font=(T.FONT_FAMILY, 9))
 
     def _render_node(self, node, parent_widget):
-        parent = parent_widget if parent_widget is not None else self.canvas
-        widget = render(node, parent, self.app.registry)
-        self._widgets[node.id] = widget
-        self._parent_widget[node.id] = parent_widget
         g = node.geometry
         sw, sh = int(g["width"] * self.scale), int(g["height"] * self.scale)
+
         if parent_widget is None:
+            # Embed in a wrapper frame that is a direct child of the canvas, so
+            # complex CTk widgets (ScrollableFrame, Tabview) can be placed via
+            # create_window even though their own widget is nested internally.
+            wrapper = ctk.CTkFrame(self.canvas, fg_color="transparent")
+            widget = render(node, wrapper, self.app.registry)
+            self._mount_tabs(node, widget)
+            widget.pack(fill="both", expand=True)
             sx, sy = self.s2c(g["x"], g["y"])
-            item = self.canvas.create_window(sx, sy, anchor="nw", window=widget, width=sw, height=sh)
+            item = self.canvas.create_window(sx, sy, anchor="nw", window=wrapper, width=sw, height=sh)
             self._items[node.id] = item
+            self._wrappers[node.id] = wrapper
         else:
+            widget = render(node, parent_widget, self.app.registry)
+            self._mount_tabs(node, widget)
             try:
                 widget.configure(width=sw, height=sh)
             except Exception:
                 pass
             widget.place(x=int(g["x"] * self.scale), y=int(g["y"] * self.scale))
+
+        self._widgets[node.id] = widget
+        self._parent_widget[node.id] = parent_widget
         self._bind_widget(widget, node.id)
+
+        self._render_children(node, widget)
+
+    def _mount_tabs(self, node, widget):
+        if node.type == "Tabview":
+            for tab in composite.tab_names(node):
+                try:
+                    widget.add(tab)
+                except Exception:
+                    pass
+
+    def _render_children(self, node, widget):
         for child in self.model.children_of(node.id):
-            self._render_node(child, widget)
+            child_parent = widget
+            if node.type == "Tabview":
+                tabs = composite.tab_names(node)
+                slot = child.geometry.get("slot")
+                if slot not in tabs:
+                    slot = tabs[0]
+                try:
+                    child_parent = widget.tab(slot)
+                except Exception:
+                    child_parent = widget
+            self._render_node(child, child_parent)
 
     def _bind_widget(self, widget, node_id):
-        widget.bind("<ButtonPress-1>", lambda e, i=node_id: self._press(i, e), add="+")
-        widget.bind("<B1-Motion>", self._motion, add="+")
-        widget.bind("<ButtonRelease-1>", self._release, add="+")
-        for child in widget.winfo_children():
+        # Some CTk composites (e.g. CTkTabview) override bind() to raise
+        # NotImplementedError — skip those but still bind their children so the
+        # widget is selectable by clicking its interior.
+        try:
+            widget.bind("<ButtonPress-1>", lambda e, i=node_id: self._press(i, e), add="+")
+            widget.bind("<B1-Motion>", self._motion, add="+")
+            widget.bind("<ButtonRelease-1>", self._release, add="+")
+        except (NotImplementedError, Exception):
+            pass
+        try:
+            children = widget.winfo_children()
+        except Exception:
+            children = []
+        for child in children:
             self._bind_widget(child, node_id)
 
     # --- selection --------------------------------------------------------
     def select(self, node_id):
+        self.selected_ids = set() if node_id is None else {node_id}
         self.selected_id = node_id
         self._draw_selection()
         self.app.on_canvas_select(node_id)
 
-    def _canvas_press(self, event):
-        # a click that reaches the canvas itself = empty space = deselect
-        self.select(None)
+    def select_many(self, ids):
+        self.selected_ids = set(ids)
+        self.selected_id = next(iter(self.selected_ids)) if self.selected_ids else None
+        self._draw_selection()
+        self.app.on_canvas_select(self.selected_id)
 
-    def _draw_selection(self):
-        self.canvas.delete("overlay")
-        sel = self.selected_id
-        if not sel or sel not in self._widgets:
-            return
-        w = self._widgets[sel]
-        self.canvas.update_idletasks()
+    def toggle_select(self, node_id):
+        if node_id in self.selected_ids:
+            self.selected_ids.discard(node_id)
+        else:
+            self.selected_ids.add(node_id)
+        self.selected_id = node_id if node_id in self.selected_ids else (
+            next(iter(self.selected_ids)) if self.selected_ids else None)
+        self._draw_selection()
+        self.app.on_canvas_select(self.selected_id)
+
+    def _canvas_press(self, event):
+        # click on empty canvas: deselect and begin a marquee
+        self.select(None)
+        self._marquee = {"x0": event.x, "y0": event.y}
+
+    def _box_of(self, node_id):
+        w = self._widgets.get(node_id)
+        if w is None:
+            return None
         try:
             x = w.winfo_rootx() - self.canvas.winfo_rootx()
             y = w.winfo_rooty() - self.canvas.winfo_rooty()
-            bw, bh = w.winfo_width(), w.winfo_height()
+            return x, y, w.winfo_width(), w.winfo_height()
         except Exception:
+            return None
+
+    def _draw_selection(self):
+        self.canvas.delete("overlay")
+        self.canvas.update_idletasks()
+        ids = [i for i in self.selected_ids if i in self._widgets]
+        if not ids:
             return
-        self.canvas.create_rectangle(x - 1, y - 1, x + bw + 1, y + bh + 1,
-                                     outline=T.ACCENT, width=1, tags=("overlay",))
+        single = len(ids) == 1
+        for nid in ids:
+            box = self._box_of(nid)
+            if not box:
+                continue
+            x, y, bw, bh = box
+            self.canvas.create_rectangle(x - 1, y - 1, x + bw + 1, y + bh + 1,
+                                         outline=T.ACCENT, width=1, tags=("overlay",))
+            if single:
+                self._draw_handles(x, y, bw, bh)
+
+    def _draw_handles(self, x, y, bw, bh):
         handles = {
             "nw": (x, y), "n": (x + bw / 2, y), "ne": (x + bw, y),
             "e": (x + bw, y + bh / 2), "se": (x + bw, y + bh),
@@ -182,26 +267,65 @@ class DesignCanvas(ctk.CTkFrame):
             self.canvas.tag_bind(hid, "<Enter>", lambda e, p=pos: self.canvas.configure(cursor=_CURSORS.get(p, "")))
             self.canvas.tag_bind(hid, "<Leave>", lambda e: self.canvas.configure(cursor=""))
 
+    def _draw_guides(self, guides):
+        self.canvas.delete("guide")
+        for kind, coord in guides:
+            if kind == "v":
+                sx, _ = self.s2c(coord, 0)
+                self.canvas.create_line(sx, 0, sx, self.canvas.winfo_height(),
+                                        fill=T.GUIDE, dash=(3, 2), tags=("overlay", "guide"))
+            else:
+                _, sy = self.s2c(0, coord)
+                self.canvas.create_line(0, sy, self.canvas.winfo_width(), sy,
+                                        fill=T.GUIDE, dash=(3, 2), tags=("overlay", "guide"))
+
     # --- move -------------------------------------------------------------
     def _press(self, node_id, event):
-        self.select(node_id)
-        g = self.model.get(node_id).geometry
-        self._drag = {"id": node_id, "xr": event.x_root, "yr": event.y_root,
-                      "ox": g["x"], "oy": g["y"], "moved": False}
+        shift = bool(event.state & 0x0001)
+        if shift:
+            self.toggle_select(node_id)
+        elif node_id not in self.selected_ids:
+            self.select(node_id)
+        self.app.selected_id = self.selected_id
+        # when moving several, don't also shift a child whose parent is moving
+        from visual_customtkinter_studio.designer.grouping import prune_covered
+        movable = prune_covered(self.model, list(self.selected_ids)) if len(self.selected_ids) > 1 \
+            else [i for i in self.selected_ids if i in self.model.nodes]
+        self._drag = {
+            "xr": event.x_root, "yr": event.y_root, "moved": False,
+            "orig": {i: (self.model.get(i).geometry["x"], self.model.get(i).geometry["y"])
+                     for i in movable},
+        }
 
     def _motion(self, event):
         if self._resize:
             self._do_resize(event)
+            return
+        if self._marquee is not None and not self._drag:
+            self._update_marquee(event)
             return
         d = self._drag
         if not d:
             return
         dx = (event.x_root - d["xr"]) / self.scale
         dy = (event.y_root - d["yr"]) / self.scale
-        g = self.model.get(d["id"]).geometry
-        g["x"] = snap(d["ox"] + dx)
-        g["y"] = snap(d["oy"] + dy)
-        self._reposition(d["id"])
+        self.canvas.delete("guide")
+        if len(d["orig"]) == 1:
+            nid = next(iter(d["orig"]))
+            ox, oy = d["orig"][nid]
+            g = self.model.get(nid).geometry
+            nx, ny = snap(ox + dx), snap(oy + dy)
+            siblings = [(s.geometry["x"], s.geometry["y"], s.geometry["width"], s.geometry["height"])
+                        for s in self.model.children_of(self.model.get(nid).parent_id) if s.id != nid]
+            gx, gy, guides = guide_snaps((nx, ny, g["width"], g["height"]), siblings)
+            g["x"], g["y"] = gx, gy
+            self._reposition(nid)
+            self._draw_guides(guides)
+        else:
+            for nid, (ox, oy) in d["orig"].items():
+                g = self.model.get(nid).geometry
+                g["x"], g["y"] = snap(ox + dx), snap(oy + dy)
+                self._reposition(nid)
         self._draw_selection()
         d["moved"] = True
 
@@ -209,14 +333,50 @@ class DesignCanvas(ctk.CTkFrame):
         if self._resize:
             self._end_resize()
             return
+        if self._marquee is not None:
+            self._finish_marquee(event)
+            return
         d = self._drag
         self._drag = None
+        self.canvas.delete("guide")
         if d and d["moved"]:
-            g = self.model.get(d["id"]).geometry
-            new = dict(g)
-            old = dict(g, x=d["ox"], y=d["oy"])
-            g.update(old)  # rewind so history.apply writes the move once
-            self.app.history.do(_GeoEdit(self.model, d["id"], old, new))
+            cmds = []
+            for nid, (ox, oy) in d["orig"].items():
+                g = self.model.get(nid).geometry
+                new = dict(g)
+                old = dict(g, x=ox, y=oy)
+                g.update(old)  # rewind so history.apply writes the move once
+                cmds.append(_GeoEdit(self.model, nid, old, new))
+            if len(cmds) == 1:
+                self.app.history.do(cmds[0])
+            elif cmds:
+                self.app.history.do(CompositeCommand(cmds))
+
+    # --- marquee ----------------------------------------------------------
+    def _update_marquee(self, event):
+        self.canvas.delete("marquee")
+        m = self._marquee
+        self.canvas.create_rectangle(m["x0"], m["y0"], event.x, event.y,
+                                     outline=T.ACCENT, dash=(2, 2), tags=("marquee",))
+
+    def _finish_marquee(self, event):
+        m = self._marquee
+        self._marquee = None
+        self.canvas.delete("marquee")
+        x0, y0 = min(m["x0"], event.x), min(m["y0"], event.y)
+        x1, y1 = max(m["x0"], event.x), max(m["y0"], event.y)
+        if abs(x1 - x0) < 4 and abs(y1 - y0) < 4:
+            return
+        hits = []
+        for node in self.model.children_of(self.model.root_id):
+            box = self._box_of(node.id)
+            if not box:
+                continue
+            bx, by, bw, bh = box
+            if bx >= x0 and by >= y0 and bx + bw <= x1 and by + bh <= y1:
+                hits.append(node.id)
+        if hits:
+            self.select_many(hits)
 
     def _reposition(self, node_id):
         g = self.model.get(node_id).geometry
@@ -279,12 +439,15 @@ class DesignCanvas(ctk.CTkFrame):
             self.app.history.do(_GeoEdit(self.model, r["id"], old, new))
 
     # --- drop from the widget library ------------------------------------
+    _CONTAINER_TYPES = ("Frame", "ScrollableFrame", "Tabview")
+
     def _container_at(self, lx, ly):
         for node in reversed(self.model.children_of(self.model.root_id)):
-            if node.type == "Frame":
+            if node.type in self._CONTAINER_TYPES:
                 g = node.geometry
                 if g["x"] <= lx <= g["x"] + g["width"] and g["y"] <= ly <= g["y"] + g["height"]:
-                    return node.id, lx - g["x"], ly - g["y"]
+                    # drop near the top of a Tabview/ScrollableFrame still lands inside
+                    return node.id, max(0, lx - g["x"]), max(0, ly - g["y"])
         return self.model.root_id, lx, ly
 
     def drop(self, type_key, canvas_x, canvas_y):
@@ -292,6 +455,10 @@ class DesignCanvas(ctk.CTkFrame):
         ly = (canvas_y - self.OY) / self.scale
         lx, ly = max(0, lx), max(0, ly)
         parent_id, rx, ry = self._container_at(lx, ly)
+        if type_key.startswith("@component:"):
+            name = type_key.split(":", 1)[1]
+            self.app.add_component(name, snap(rx), snap(ry), parent_id)
+            return None
         spec = self.app.registry.get_spec(type_key)
         w, h = spec["default_size"]
         node = new_node(
@@ -299,9 +466,29 @@ class DesignCanvas(ctk.CTkFrame):
             props=dict(spec["defaults"]),
             geometry={"manager": "place", "x": snap(rx), "y": snap(ry), "width": w, "height": h},
         )
+        # dropping into a Tabview records which tab (the visible one) it lands in
+        if parent_id != self.model.root_id and self.model.get(parent_id).type == "Tabview":
+            tv = self._widgets.get(parent_id)
+            try:
+                node.geometry["slot"] = tv.get()
+            except Exception:
+                node.geometry["slot"] = composite.tab_names(self.model.get(parent_id))[0]
         self.app.history.do(AddCommand(self.model, node, parent_id))
         self.select(node.id)
         return node
+
+    # --- pan --------------------------------------------------------------
+    def _pan_start(self, event):
+        self._pan = (event.x, event.y)
+
+    def _pan_move(self, event):
+        if self._pan is None:
+            return
+        dx, dy = event.x - self._pan[0], event.y - self._pan[1]
+        self._pan = (event.x, event.y)
+        self.OX += dx
+        self.OY += dy
+        self.canvas.move("all", dx, dy)
 
     # --- used by toolbar zoom --------------------------------------------
     def set_scale(self, scale: float):

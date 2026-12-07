@@ -21,9 +21,18 @@ CLASSES = {
     "Switch": ctk.CTkSwitch,
     "Slider": ctk.CTkSlider,
     "ProgressBar": ctk.CTkProgressBar,
+    # V2 simple input widgets
+    "ComboBox": ctk.CTkComboBox,
+    "Search": ctk.CTkEntry,
+    "Password": ctk.CTkEntry,
+    "NumberInput": ctk.CTkEntry,
+    "DateInput": ctk.CTkEntry,
+    # V2 containers
+    "ScrollableFrame": ctk.CTkScrollableFrame,
+    "Tabview": ctk.CTkTabview,
 }
 
-_SKIP = {"command", "font_family", "font_size", "font_weight"}
+_SKIP = {"command", "font_family", "font_size", "font_weight", "tabs"}
 _INT_KEYS = {"from_", "to", "number_of_steps", "border_width", "corner_radius"}
 _SAFE_SUBSET = {"text", "placeholder_text"}
 
@@ -52,12 +61,21 @@ def live_kwargs(node) -> dict:
                 v = int(v)
             except (TypeError, ValueError):
                 continue
+        if k == "values" and isinstance(v, str):
+            v = [s.strip() for s in v.split(",") if s.strip()]
         kw[k] = v
     return kw
 
 
 def render(node, parent, registry):
     """Construct the live widget for ``node`` under ``parent``."""
+    from visual_customtkinter_studio.widgets import composite
+    if composite.is_composite(node.type):
+        try:
+            return composite.render(node, parent, registry)
+        except Exception:
+            return ctk.CTkFrame(parent)
+
     cls = CLASSES.get(node.type, ctk.CTkFrame)
     kw = live_kwargs(node)
     try:

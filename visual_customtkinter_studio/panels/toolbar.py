@@ -31,7 +31,7 @@ class Toolbar(ctk.CTkFrame):
         bar.pack(fill="both", expand=True, padx=T.PAD, pady=T.PAD_S + 2)
 
         # left: project group
-        for text, key in [("New", "new"), ("Open", "open"), ("Save", "save")]:
+        for text, key in [("New", "new"), ("Open", "open"), ("Save", "save"), ("Import", "import")]:
             self._btn(bar, text, key).pack(side="left", padx=2)
         self._sep(bar).pack(side="left", padx=6)
 

@@ -11,16 +11,21 @@ from __future__ import annotations
 import os
 import tempfile
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 
 import customtkinter as ctk
 
 from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.core.widget_registry import build_default_registry
 from visual_customtkinter_studio.core.project_model import ProjectModel
-from visual_customtkinter_studio.core.history_manager import HistoryManager, AddCommand, RemoveCommand
+from visual_customtkinter_studio.core.history_manager import (
+    HistoryManager, AddCommand, RemoveCommand, CompositeCommand, AddSubtreeCommand,
+)
+from visual_customtkinter_studio.core import component_store
+from visual_customtkinter_studio.designer import grouping
+from visual_customtkinter_studio.designer.alignment import snap
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
-from visual_customtkinter_studio.core import code_generator, project_serializer
+from visual_customtkinter_studio.core import code_generator, project_serializer, importer
 from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
@@ -63,6 +68,7 @@ class App(ctk.CTk):
 
         callbacks = {
             "new": self.cmd_new, "open": self.cmd_open, "save": self.cmd_save,
+            "import": self.cmd_import_py,
             "undo": self.cmd_undo, "redo": self.cmd_redo,
             "preview": self.cmd_preview, "stop": self.cmd_stop,
             "export": self.cmd_export_single, "export_project": self.cmd_export_project,
@@ -78,7 +84,8 @@ class App(ctk.CTk):
 
         self.library = WidgetLibrary(main, self.registry,
                                      on_begin_drag=self._on_palette_drag,
-                                     on_add=lambda t: self.add_widget(t))
+                                     on_add=self._library_add,
+                                     on_save_component=self.save_selected_as_component)
         self.library.grid(row=0, column=0, sticky="nsew", padx=(0, T.PAD))
 
         self.canvas_panel = DesignCanvas(main, self)
@@ -149,16 +156,80 @@ class App(ctk.CTk):
         self.bind("<Control-y>", lambda e: self.cmd_redo())
         self.bind("<Control-d>", lambda e: self.duplicate_selected())
         self.bind("<Control-s>", lambda e: self.cmd_save())
+        self.bind("<Control-g>", lambda e: self.group_selected())
+        self.bind("<Control-G>", lambda e: self.ungroup_selected())      # Ctrl+Shift+G
+        self.bind("<Control-Shift-G>", lambda e: self.ungroup_selected())
+        self.bind("<Control-k>", lambda e: self.save_selected_as_component())
         self.bind_all("<B1-Motion>", self._global_motion, add="+")
         self.bind_all("<ButtonRelease-1>", self._global_release, add="+")
 
     def delete_selected(self):
+        ids = [i for i in getattr(self.canvas_panel, "selected_ids", set())
+               if i in self.model.nodes and i != self.model.root_id]
+        if not ids and self.selected_id and self.selected_id in self.model.nodes:
+            ids = [self.selected_id]
+        # drop any node whose ancestor is also selected — removing the ancestor
+        # already removes the whole subtree (else RemoveCommand hits a KeyError)
+        ids = grouping.prune_covered(self.model, ids)
+        ids = [i for i in ids if i != self.model.root_id]
+        if not ids:
+            return
+        cmds = [RemoveCommand(self.model, i) for i in ids]
+        self.history.do(cmds[0] if len(cmds) == 1 else CompositeCommand(cmds))
+        self.selected_id = None
+        self.canvas_panel.selected_ids = set()
+        self.set_status(f"Deleted {len(ids)} widget(s)")
+
+    def group_selected(self):
+        ids = list(getattr(self.canvas_panel, "selected_ids", set()))
+        cmd, frame = grouping.group_command(self.model, ids, self._unique_name)
+        if cmd is None:
+            self.set_status("Select 2+ top-level widgets to group")
+            return
+        self.history.do(cmd)
+        self.canvas_panel.select(frame.id)
+        self.set_status("Grouped")
+
+    def ungroup_selected(self):
+        sel = self.selected_id
+        if not sel:
+            return
+        cmd = grouping.ungroup_command(self.model, sel)
+        if cmd is None:
+            self.set_status("Select a group (frame) to ungroup")
+            return
+        self.history.do(cmd)
+        self.set_status("Ungrouped")
+
+    # --- custom components ------------------------------------------------
+    def save_selected_as_component(self):
         sel = self.selected_id
         if not sel or sel == self.model.root_id or sel not in self.model.nodes:
+            self.set_status("Select a widget to save as a component")
             return
-        self.history.do(RemoveCommand(self.model, sel))
-        self.selected_id = None
-        self.set_status("Deleted widget")
+        name = simpledialog.askstring("Save component", "Component name:", parent=self)
+        if not name:
+            return
+        template = component_store.capture(self.model, sel)
+        component_store.save_component(name, template)
+        if hasattr(self, "library"):
+            self.library.refresh_components()
+        self.set_status(f"Saved component '{name}'")
+
+    def add_component(self, name, x=60, y=60, parent_id=None):
+        try:
+            template = component_store.load_component(name)
+        except Exception as e:
+            self.set_status(f"Could not load component: {e}", error=True)
+            return None
+        parent_id = parent_id or self.model.root_id
+        nodes, root_id = component_store.instantiate(template, parent_id, name_factory=self._unique_name)
+        nodes[0].geometry["x"] = snap(x)
+        nodes[0].geometry["y"] = snap(y)
+        self.history.do(AddSubtreeCommand(self.model, nodes, parent_id))
+        self.canvas_panel.select(root_id)
+        self.set_status(f"Added component '{name}'")
+        return root_id
 
     def duplicate_selected(self):
         sel = self.selected_id
@@ -200,9 +271,16 @@ class App(ctk.CTk):
         self.set_status(f"Added {type_key}")
         return node
 
+    def _library_add(self, token):
+        if token.startswith("@component:"):
+            self.add_component(token.split(":", 1)[1])
+        else:
+            self.add_widget(token)
+
     def _on_palette_drag(self, type_key, event):
         self._pending_drop = type_key
-        self._make_ghost(type_key)
+        label = type_key.split(":", 1)[1] if type_key.startswith("@component:") else type_key
+        self._make_ghost(label)
 
     def _make_ghost(self, text):
         self._destroy_ghost()
@@ -286,6 +364,25 @@ class App(ctk.CTk):
         self.project_path = path
         self.set_status(f"Saved {os.path.basename(path)}")
 
+    def cmd_import_py(self):
+        path = filedialog.askopenfilename(filetypes=[("Python", "*.py"), ("All", "*.*")])
+        if not path:
+            return
+        try:
+            code = open(path, encoding="utf-8").read()
+            model, report = importer.import_source(code, self.registry)   # never executes the file
+        except SyntaxError as e:
+            messagebox.showerror("Import failed", f"Could not parse the file:\n{e}")
+            self.set_status("Import failed: syntax error", error=True)
+            return
+        except Exception as e:
+            messagebox.showerror("Import failed", str(e))
+            return
+        self._load_model(model)
+        self.project_path = None
+        messagebox.showinfo("Import report", "\n".join(report))
+        self.set_status(report[0])
+
     def cmd_undo(self):
         self.history.undo()
         self._on_model_changed()
@@ -307,6 +404,7 @@ class App(ctk.CTk):
         # regenerate app.py (never freeze a stale copy with old handlers)
         code_generator.export_project(self.model, self.registry, d, overwrite_app=True)
         self.preview.start(d)
+        self._preview_err_nav = False
         self.set_status("Preview running…")
         self.after(400, self._poll_preview_errors)
 
@@ -314,6 +412,8 @@ class App(ctk.CTk):
         from visual_customtkinter_studio.core.preview_engine import summarize_error
         err = self.preview.poll_errors()
         if err:
+            # show the failing line + exception; don't jump the Custom Code view
+            # (the line number indexes the generated app.py, not the user fragment)
             self.set_status("Preview error — " + summarize_error(err)[:140], error=True)
         if self.preview.is_running():
             self.after(500, self._poll_preview_errors)

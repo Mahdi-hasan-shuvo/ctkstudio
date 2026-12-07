@@ -17,6 +17,7 @@ from pygments.token import Token
 
 from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.core.code_generator import generate_ui
+from visual_customtkinter_studio.panels import completion as C
 
 _TOKEN_COLORS = {
     Token.Keyword: "#c792ea",
@@ -52,6 +53,9 @@ class CodeEditor(ctk.CTkFrame):
         self.grid_propagate(False)
         self.app = app
         self._mode = "generated"
+        self._ac_popup = None
+        self._ac_list = None
+        self._err_line = None
 
         self._build_header()
         self._build_text_area()
@@ -72,14 +76,28 @@ class CodeEditor(ctk.CTkFrame):
         self.tab_gen.pack(side="left", padx=(0, 4))
         self.tab_custom.pack(side="left")
 
-        self.find_entry = ctk.CTkEntry(bar, placeholder_text="Find…", width=150, height=26,
+        self.find_entry = ctk.CTkEntry(bar, placeholder_text="Find…", width=130, height=26,
                                        fg_color=T.BG_ELEV, border_color=T.BORDER,
                                        font=(T.FONT_FAMILY, 11))
         self.find_entry.pack(side="right")
         self.find_entry.bind("<Return>", lambda e: self._find_next())
-        ctk.CTkButton(bar, text="Copy", width=56, height=26, corner_radius=6,
+        ctk.CTkButton(bar, text="Copy", width=52, height=26, corner_radius=6,
                       fg_color=T.BG_ELEV, hover_color=T.BORDER, font=(T.FONT_FAMILY, 11),
                       command=self._copy_all).pack(side="right", padx=6)
+
+        # jump-to-def and snippet menus (act on custom code)
+        self.jump_menu = ctk.CTkOptionMenu(bar, values=["Jump to…"], width=120, height=26,
+                                           fg_color=T.BG_ELEV, button_color=T.BORDER,
+                                           font=(T.FONT_FAMILY, 11), command=self._jump_to_def)
+        self.jump_menu.pack(side="left", padx=(12, 4))
+        self.snippet_menu = ctk.CTkOptionMenu(bar, values=["+ Snippet"] + list(C.SNIPPETS),
+                                              width=110, height=26, fg_color=T.BG_ELEV,
+                                              button_color=T.BORDER, font=(T.FONT_FAMILY, 11),
+                                              command=self._insert_snippet)
+        self.snippet_menu.pack(side="left")
+        self.err_label = ctk.CTkLabel(bar, text="", text_color=T.DANGER, font=(T.FONT_FAMILY, 11))
+        self.err_label.pack(side="left", padx=8)
+        self.err_label.bind("<Button-1>", lambda e: self._goto_error())
 
     def _build_text_area(self):
         wrap = ctk.CTkFrame(self, fg_color=T.BG_CANVAS, corner_radius=6)
@@ -100,8 +118,10 @@ class CodeEditor(ctk.CTkFrame):
         self.scroll.pack(side="right", fill="y")
         self.text.configure(yscrollcommand=self._on_yscroll)
 
+        self.text.bind("<KeyPress>", self._ac_key)
         self.text.bind("<KeyRelease>", self._on_key)
         self.text.bind("<Control-f>", lambda e: (self.find_entry.focus_set(), "break"))
+        self.text.bind("<FocusOut>", lambda e: self._hide_ac())
 
     def _configure_tags(self):
         for tok, color in _TOKEN_COLORS.items():
@@ -151,9 +171,172 @@ class CodeEditor(ctk.CTkFrame):
 
     def _on_key(self, event=None):
         if self._mode == "custom":
-            self.app.model.custom_code = self.text.get("1.0", "end-1c")
+            code = self.text.get("1.0", "end-1c")
+            self.app.model.custom_code = code
             self._highlight()
+            self._refresh_intel(code)
+            self._maybe_autocomplete(event)
         self._update_linenumbers()
+
+    # --- code intelligence ------------------------------------------------
+    def _widget_names(self):
+        return [n.name for n in self.app.model.nodes.values() if n.name]
+
+    def _refresh_intel(self, code):
+        defs = C.list_defs(code)
+        values = ["Jump to…"] + [f"{name}  (line {ln})" for name, ln in defs]
+        self._defs = defs
+        try:
+            self.jump_menu.configure(values=values)
+        except Exception:
+            pass
+        err = C.syntax_error(code)
+        if err:
+            self._err_line = err[0]
+            self.err_label.configure(text=f"⚠ line {err[0]}: {err[1]}")
+        else:
+            self._err_line = None
+            self.err_label.configure(text="")
+
+    def _jump_to_def(self, value):
+        if not value or value == "Jump to…":
+            return
+        for name, ln in getattr(self, "_defs", []):
+            if value.startswith(name + "  "):
+                self.goto_line(ln)
+                break
+        self.jump_menu.set("Jump to…")
+
+    def _insert_snippet(self, value):
+        if value in C.SNIPPETS:
+            if self._mode != "custom":
+                self._set_mode("custom")
+            self.text.insert("insert", "\n" + C.SNIPPETS[value])
+            self._on_key()
+        self.snippet_menu.set("+ Snippet")
+
+    def goto_line(self, lineno):
+        if self._mode != "custom":
+            self._set_mode("custom")
+        self.text.mark_set("insert", f"{lineno}.0")
+        self.text.see(f"{lineno}.0")
+        self.text.tag_remove("find", "1.0", "end")
+        self.text.tag_add("find", f"{lineno}.0", f"{lineno}.end")
+        self.text.focus_set()
+
+    def _goto_error(self):
+        if self._err_line:
+            self.goto_line(self._err_line)
+
+    def show_error_line(self, lineno):
+        """Called when the preview surfaces a runtime error (error navigation)."""
+        try:
+            self.goto_line(int(lineno))
+        except (TypeError, ValueError):
+            pass
+
+    # --- autocomplete popup ----------------------------------------------
+    def _maybe_autocomplete(self, event):
+        if event is None or getattr(event, "keysym", "") in (
+                "Up", "Down", "Left", "Right", "Return", "Tab", "Escape", "BackSpace",
+                "Shift_L", "Shift_R", "Control_L", "Control_R"):
+            if getattr(event, "keysym", "") in ("Escape",):
+                self._hide_ac()
+            return
+        before = self.text.get("insert linestart", "insert")
+        word = C.current_word(before)
+        if len(word) < 1:
+            self._hide_ac()
+            return
+        self_ctx = C.after_self_dot(before)
+        matches = C.completions(word if not self_ctx else word,
+                                widget_names=self._widget_names(),
+                                code_names=[n for n, _ in getattr(self, "_defs", [])],
+                                self_context=self_ctx)
+        if self_ctx:
+            matches = [m for m in self._widget_names() + [n for n, _ in getattr(self, "_defs", [])]
+                       if m.startswith(word) and m != word]
+        matches = matches[:8]
+        if not matches:
+            self._hide_ac()
+            return
+        self._show_ac(matches, word)
+
+    def _show_ac(self, matches, word):
+        self._hide_ac()
+        try:
+            bbox = self.text.bbox("insert")
+        except Exception:
+            bbox = None
+        if not bbox:
+            return
+        bx, by, bw, bh = bbox
+        x = self.text.winfo_rootx() + bx
+        y = self.text.winfo_rooty() + by + bh
+        pop = tk.Toplevel(self)
+        pop.overrideredirect(True)
+        pop.geometry(f"+{x}+{y}")
+        lb = tk.Listbox(pop, height=min(len(matches), 8), background=T.BG_ELEV,
+                        foreground=T.TEXT, selectbackground=T.ACCENT, borderwidth=0,
+                        font=(T.MONO_FAMILY, 10), activestyle="none", highlightthickness=1,
+                        highlightbackground=T.BORDER, width=max(16, max(len(m) for m in matches) + 2))
+        for m in matches:
+            lb.insert("end", m)
+        lb.selection_set(0)
+        lb.pack()
+        lb.bind("<Double-Button-1>", lambda e: self._apply_ac(word))
+        self._ac_popup = pop
+        self._ac_list = lb
+        self._ac_word = word
+
+    def _ac_navigate(self, direction):
+        if not self._ac_list:
+            return False
+        cur = self._ac_list.curselection()
+        idx = (cur[0] if cur else 0) + direction
+        idx = max(0, min(self._ac_list.size() - 1, idx))
+        self._ac_list.selection_clear(0, "end")
+        self._ac_list.selection_set(idx)
+        self._ac_list.see(idx)
+        return True
+
+    def _apply_ac(self, word=None):
+        if not self._ac_list:
+            return False
+        sel = self._ac_list.curselection()
+        if not sel:
+            return False
+        choice = self._ac_list.get(sel[0])
+        word = word or getattr(self, "_ac_word", "")
+        self.text.delete(f"insert-{len(word)}c", "insert")
+        self.text.insert("insert", choice)
+        self._hide_ac()
+        self._on_key()
+        return True
+
+    def _hide_ac(self):
+        if self._ac_popup is not None:
+            try:
+                self._ac_popup.destroy()
+            except Exception:
+                pass
+        self._ac_popup = None
+        self._ac_list = None
+
+    def _ac_key(self, event):
+        """Handle Up/Down/Return/Tab/Escape while the popup is open."""
+        if self._ac_popup is None:
+            return None
+        if event.keysym in ("Down",):
+            self._ac_navigate(1); return "break"
+        if event.keysym in ("Up",):
+            self._ac_navigate(-1); return "break"
+        if event.keysym in ("Return", "Tab"):
+            if self._apply_ac():
+                return "break"
+        if event.keysym == "Escape":
+            self._hide_ac(); return "break"
+        return None
 
     def _highlight(self):
         for tok in _TOKEN_COLORS:
