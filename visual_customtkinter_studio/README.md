@@ -24,7 +24,17 @@ is regenerated.
 - **Custom Python** — a dedicated editor tab for your own methods, loops, and handlers; access any widget as `self.<name>`.
 - **Live preview** — runs your actual app in an isolated subprocess; runtime errors are surfaced with line numbers.
 - **Projects** — save/load `.vcts.json` (tree, properties, layout, custom code, settings); export a single `.py` or a project folder.
-- **Undo/redo** for add, delete, move, resize, property, rename, and layout changes.
+- **Undo/redo** for add, delete, move, resize, property, rename, group, and layout changes.
+
+### Version 2 additions
+
+- **Advanced widgets** — Tabview (named tabs; drop widgets into the visible tab), ScrollableFrame, Table/data-grid, Navigation sidebar, plus input widgets (ComboBox, Search, Password, Number, Date) and functional **File / Folder pickers** that generate a real `filedialog` browse handler (extension filters, multiple-file selection).
+- **Canvas power tools** — multi-select (shift-click or marquee), move many at once, **group / ungroup** (Ctrl+G / Ctrl+Shift+G), middle-mouse **pan**, and **alignment guides** that snap to neighbour edges.
+- **Smarter editor** — `self.<widget>`-aware **autocomplete**, **jump-to-def**, syntax-error indicator, **code snippets**, and **error navigation** (a preview traceback jumps you to the line).
+- **Custom components** — save any widget (and its children) as a reusable component (`★ Save selection` / Ctrl+K); it appears under **Custom** in the library and drops into any project with fresh ids.
+- **Import existing Python** — the **Import** button reads a `.py` (parsed with `ast`, **never executed**) and rebuilds the design: recovers widgets, nesting, literal properties, `command`, and geometry, and reports anything it had to skip.
+
+Existing version-1 `.vcts.json` projects load unchanged.
 
 ## Install
 
@@ -109,6 +119,10 @@ refresh on every change. The canvas embeds real CTk widgets in a `tk.Canvas`
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
 | `Ctrl+D` | duplicate selected |
 | `Ctrl+S` | save project |
+| `Ctrl+G` / `Ctrl+Shift+G` | group / ungroup selection |
+| `Ctrl+K` | save selection as a custom component |
+| middle-mouse drag | pan the canvas |
+| shift-click / drag on empty canvas | multi-select |
 | `Ctrl+F` | focus the code-editor Find bar |
 | double-click a palette item | add it to the canvas |
 | drag a palette item | drop it where you release |
