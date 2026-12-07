@@ -96,6 +96,10 @@ def _kwargs_for(node) -> list[str]:
             continue
         if value is None or value == "":
             continue
+        if key == "values" and isinstance(value, str):
+            items = [s.strip() for s in value.split(",") if s.strip()]
+            parts.append(f"values={items!r}")
+            continue
         parts.append(f"{key}={_format_value(value)}")
 
     # command wires to an app method (bare reference, not a string)
@@ -103,6 +107,16 @@ def _kwargs_for(node) -> list[str]:
     if cmd:
         parts.append(f"command=app.{cmd}")
     return parts
+
+
+def _tab_names(node) -> list[str]:
+    raw = node.props.get("tabs", "Tab 1, Tab 2")
+    names = [t.strip() for t in str(raw).split(",") if t.strip()]
+    return names or ["Tab 1"]
+
+
+def _first_tab(node) -> str:
+    return _tab_names(node)[0]
 
 
 def _ordered_nodes(model):
@@ -123,15 +137,30 @@ def _build_body(model, registry, indent="    ") -> str:
     idents: dict[str, str] = {}
     taken: set = set()
     lines: list[str] = []
+    from visual_customtkinter_studio.widgets import composite
+
     for node in _ordered_nodes(model):
         ident = safe_identifier(node.name, taken)
         idents[node.id] = ident
         spec = registry.get_spec(node.type)
         ctk_class = spec["ctk_class"]
+
+        # parent reference — a Tabview parents its children into a named tab
         if node.parent_id == model.root_id:
             parent_ref = "app"
         else:
-            parent_ref = f"app.{idents.get(node.parent_id, 'app')}"
+            parent_node = model.get(node.parent_id)
+            parent_ident = idents.get(node.parent_id, "app")
+            if parent_node.type == "Tabview":
+                slot = node.geometry.get("slot") or _first_tab(parent_node)
+                parent_ref = f"app.{parent_ident}.tab({slot!r})"
+            else:
+                parent_ref = f"app.{parent_ident}"
+
+        # composite / data-driven widgets emit their own block
+        if composite.is_composite(node.type):
+            lines.extend(composite.generate(node, ident, parent_ref, indent, registry))
+            continue
 
         g = node.geometry
         # CTk widgets require width/height in the constructor, not in place()
@@ -139,8 +168,16 @@ def _build_body(model, registry, indent="    ") -> str:
         kwargs = size_kwargs + _kwargs_for(node)
         lines.append(f"{indent}app.{ident} = ctk.{ctk_class}({parent_ref}, {', '.join(kwargs)})")
 
+        # a Tabview must create its tabs before children are parented into them
+        if node.type == "Tabview":
+            for tab in _tab_names(node):
+                lines.append(f"{indent}app.{ident}.add({tab!r})")
+
         manager = g.get("manager", "place")
-        if manager == "grid":
+        # children placed inside a Tabview tab use pack (the tab has no absolute geometry)
+        if node.parent_id != model.root_id and model.get(node.parent_id).type == "Tabview":
+            lines.append(f"{indent}app.{ident}.place(x={int(g['x'])}, y={int(g['y'])})")
+        elif manager == "grid":
             lines.append(f"{indent}app.{ident}.grid(row={g.get('row', 0)}, column={g.get('column', 0)}, padx=4, pady=4)")
         elif manager == "pack":
             lines.append(f"{indent}app.{ident}.pack(padx=4, pady=4)")

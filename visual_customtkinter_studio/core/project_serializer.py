@@ -14,7 +14,8 @@ import json
 from visual_customtkinter_studio.core.project_model import ProjectModel
 from visual_customtkinter_studio.core.widget_node import WidgetNode
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+_SUPPORTED_VERSIONS = {1, 2}
 _REQUIRED_KEYS = {"version", "settings", "nodes", "root_id"}
 
 
@@ -48,10 +49,13 @@ def from_dict(d: dict) -> ProjectModel:
     if not isinstance(d, dict) or not _REQUIRED_KEYS.issubset(d.keys()):
         missing = _REQUIRED_KEYS - set(d.keys()) if isinstance(d, dict) else _REQUIRED_KEYS
         raise ProjectLoadError(f"Project file is missing required keys: {sorted(missing)}")
-    if d.get("version") != FORMAT_VERSION:
+    if d.get("version") not in _SUPPORTED_VERSIONS:
         raise ProjectLoadError(
-            f"Unsupported project version {d.get('version')!r} (expected {FORMAT_VERSION})"
+            f"Unsupported project version {d.get('version')!r} "
+            f"(this build reads {sorted(_SUPPORTED_VERSIONS)})"
         )
+    # v1 -> v2 migration is a no-op: new fields (geometry['slot'], widget
+    # extras) default on access, so legacy files load unchanged.
 
     nodes = d["nodes"]
     if not isinstance(nodes, list):

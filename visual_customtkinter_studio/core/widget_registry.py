@@ -88,9 +88,15 @@ def _state():
 
 
 def build_default_registry() -> WidgetRegistry:
-    """Return a registry populated with all basic widgets."""
-    from visual_customtkinter_studio.widgets import basic_widgets
+    """Return a registry populated with all built-in widgets."""
+    from visual_customtkinter_studio.widgets import basic_widgets, input_widgets
 
     reg = WidgetRegistry()
     basic_widgets.register_all(reg)
+    input_widgets.register_all(reg)
+    try:
+        from visual_customtkinter_studio.widgets import advanced_widgets
+        advanced_widgets.register_all(reg)
+    except Exception:
+        pass
     return reg

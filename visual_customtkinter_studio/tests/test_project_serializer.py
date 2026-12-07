@@ -56,6 +56,37 @@ def test_load_non_json_raises(tmp_path):
         load(str(path))
 
 
+def test_saves_as_version_2():
+    m, _, _ = _sample()
+    assert to_dict(m)["version"] == 2
+
+
+def test_loads_legacy_version_1_file(tmp_path):
+    # a v1 project (as V1 shipped) must still load
+    node = {"id": "root", "type": "Window", "name": "App", "parent_id": None,
+            "props": {}, "geometry": {}, "children": ["b1"]}
+    child = {"id": "b1", "type": "Button", "name": "go", "parent_id": "root",
+             "props": {"text": "Go"}, "geometry": {"manager": "place", "x": 5, "y": 5, "width": 100, "height": 30},
+             "children": []}
+    doc = {"version": 1, "settings": {"title": "Legacy"}, "root_id": "root",
+           "nodes": [node, child]}
+    path = tmp_path / "legacy.vcts.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    loaded = load(str(path))
+    assert loaded.get("b1").props["text"] == "Go"
+    assert loaded.settings["title"] == "Legacy"
+
+
+def test_rejects_future_version(tmp_path):
+    path = tmp_path / "future.vcts.json"
+    path.write_text(json.dumps({"version": 999, "settings": {}, "root_id": "x",
+                                "nodes": [{"id": "x", "type": "Window", "name": "A",
+                                           "parent_id": None, "props": {}, "geometry": {}, "children": []}]}),
+                    encoding="utf-8")
+    with pytest.raises(ProjectLoadError):
+        load(str(path))
+
+
 def test_from_dict_bad_nodes_raises():
     with pytest.raises(ProjectLoadError):
         from_dict({"version": 1, "settings": {}, "root_id": "x", "nodes": None})
