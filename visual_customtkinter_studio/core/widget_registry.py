@@ -99,4 +99,9 @@ def build_default_registry() -> WidgetRegistry:
         advanced_widgets.register_all(reg)
     except Exception:
         pass
+    try:
+        from visual_customtkinter_studio.widgets import fileupload
+        fileupload.register(reg)
+    except Exception:
+        pass
     return reg
