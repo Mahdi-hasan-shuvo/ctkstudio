@@ -110,6 +110,23 @@ def test_importer_skips_loop_widgets():
 
 
 # #10 — importer does not coerce a list kwarg into a bogus string
+def test_composites_disable_geometry_propagation():
+    # regression: composite frames shrank to their content in the exported app,
+    # so canvas/preview/export sizes disagreed. They must keep the intended size.
+    fp = ProjectModel()
+    fp.add(new_node("FilePicker", "fp", fp.root_id,
+                    geometry={"manager": "place", "x": 0, "y": 0, "width": 490, "height": 40}), fp.root_id)
+    assert "pack_propagate(False)" in code_generator.generate_ui(fp, REG)
+
+    tb = ProjectModel()
+    tb.add(new_node("Table", "tb", tb.root_id), tb.root_id)
+    assert "grid_propagate(False)" in code_generator.generate_ui(tb, REG)
+
+    nav = ProjectModel()
+    nav.add(new_node("Navigation", "nav", nav.root_id), nav.root_id)
+    assert "pack_propagate(False)" in code_generator.generate_ui(nav, REG)
+
+
 def test_importer_skips_list_kwargs_except_values():
     code = (
         "import customtkinter as ctk\n"
