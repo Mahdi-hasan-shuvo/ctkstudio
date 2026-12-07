@@ -1,0 +1,264 @@
+"""The Visual CustomTkinter Studio IDE shell.
+
+Owns the single source of truth (ProjectModel), the history manager, the
+widget registry, and the preview engine, and wires the five panes together:
+toolbar (top), widget library (left), design canvas (center), properties
+inspector (right), and code editor (bottom). Panels observe the model and
+refresh themselves on every change.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+from visual_customtkinter_studio import theme as T
+from visual_customtkinter_studio.core.widget_registry import build_default_registry
+from visual_customtkinter_studio.core.project_model import ProjectModel
+from visual_customtkinter_studio.core.history_manager import HistoryManager, AddCommand
+from visual_customtkinter_studio.core.preview_engine import PreviewEngine
+from visual_customtkinter_studio.core import code_generator, project_serializer
+from visual_customtkinter_studio.core.widget_node import new_node
+from visual_customtkinter_studio.panels.toolbar import Toolbar
+from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
+
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+        self.title("Visual CustomTkinter Studio")
+        self.geometry("1360x860")
+        self.minsize(1120, 700)
+        self.configure(fg_color=T.BG_APP)
+
+        self.registry = build_default_registry()
+        self.model = ProjectModel()
+        self.history = HistoryManager(self.model)
+        self.preview = PreviewEngine()
+        self.project_path: str | None = None
+        self.export_dir: str | None = None
+        self.selected_id: str | None = None
+        self.zoom = 100
+
+        self._build_layout()
+        self.model.subscribe(self._on_model_changed)
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._on_model_changed()
+
+    # --- layout -----------------------------------------------------------
+    def _build_layout(self):
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=1)
+
+        callbacks = {
+            "new": self.cmd_new, "open": self.cmd_open, "save": self.cmd_save,
+            "undo": self.cmd_undo, "redo": self.cmd_redo,
+            "preview": self.cmd_preview, "stop": self.cmd_stop,
+            "export": self.cmd_export_single, "export_project": self.cmd_export_project,
+            "theme": self.cmd_theme, "zoom_in": self.cmd_zoom_in, "zoom_out": self.cmd_zoom_out,
+        }
+        self.toolbar = Toolbar(self, callbacks)
+        self.toolbar.grid(row=0, column=0, sticky="ew")
+
+        main = ctk.CTkFrame(self, fg_color="transparent")
+        main.grid(row=1, column=0, sticky="nsew", padx=T.PAD, pady=(T.PAD, 0))
+        main.grid_rowconfigure(0, weight=1)
+        main.grid_columnconfigure(1, weight=1)
+
+        self.library = WidgetLibrary(main, self.registry,
+                                     on_begin_drag=self._on_palette_drag,
+                                     on_add=lambda t: self.add_widget(t))
+        self.library.grid(row=0, column=0, sticky="nsew", padx=(0, T.PAD))
+
+        self.center = self._build_center_placeholder(main)
+        self.center.grid(row=0, column=1, sticky="nsew")
+
+        self.inspector = self._build_inspector_placeholder(main)
+        self.inspector.grid(row=0, column=2, sticky="nsew", padx=(T.PAD, 0))
+
+        self.bottom = self._build_editor_placeholder(self)
+        self.bottom.grid(row=2, column=0, sticky="ew", padx=T.PAD, pady=T.PAD)
+
+        self.status = ctk.CTkLabel(self, text="Ready", anchor="w",
+                                   text_color=T.TEXT_DIM, font=(T.FONT_FAMILY, 11))
+        self.status.grid(row=3, column=0, sticky="ew", padx=T.PAD, pady=(0, 6))
+
+    def _panel(self, master, **kw):
+        opts = dict(fg_color=T.BG_PANEL, corner_radius=T.RADIUS,
+                    border_width=1, border_color=T.BORDER)
+        opts.update(kw)
+        return ctk.CTkFrame(master, **opts)
+
+    def _build_center_placeholder(self, master):
+        f = self._panel(master, fg_color=T.BG_CANVAS)
+        ctk.CTkLabel(f, text="Design canvas\n(enabled in the next build step)",
+                     text_color=T.TEXT_FAINT, font=(T.FONT_FAMILY, 14)).place(relx=0.5, rely=0.5, anchor="center")
+        return f
+
+    def _build_inspector_placeholder(self, master):
+        f = self._panel(master, width=280)
+        f.grid_propagate(False)
+        ctk.CTkLabel(f, text="  PROPERTIES", anchor="w", text_color=T.TEXT_DIM,
+                     font=(T.FONT_FAMILY, 11, "bold")).pack(fill="x", pady=(T.PAD, T.PAD_S), padx=T.PAD)
+        ctk.CTkLabel(f, text="Select a widget", text_color=T.TEXT_FAINT,
+                     font=(T.FONT_FAMILY, 12)).pack(pady=20)
+        return f
+
+    def _build_editor_placeholder(self, master):
+        f = self._panel(master, height=200)
+        f.grid_propagate(False)
+        ctk.CTkLabel(f, text="  CODE", anchor="w", text_color=T.TEXT_DIM,
+                     font=(T.FONT_FAMILY, 11, "bold")).pack(fill="x", pady=(T.PAD, T.PAD_S), padx=T.PAD)
+        return f
+
+    # --- model refresh ----------------------------------------------------
+    def _on_model_changed(self):
+        self.toolbar.set_undo_redo(self.history.can_undo(), self.history.can_redo())
+
+    def set_status(self, text: str, error: bool = False):
+        self.status.configure(text=text, text_color=T.DANGER if error else T.TEXT_DIM)
+
+    # --- widget creation --------------------------------------------------
+    def _unique_name(self, type_key: str) -> str:
+        base = type_key.lower()
+        existing = {n.name for n in self.model.nodes.values()}
+        i = 1
+        name = f"{base}_{i}"
+        while name in existing:
+            i += 1
+            name = f"{base}_{i}"
+        return name
+
+    def add_widget(self, type_key, x=40, y=40, parent_id=None):
+        spec = self.registry.get_spec(type_key)
+        w, h = spec["default_size"]
+        node = new_node(
+            type_key, self._unique_name(type_key), parent_id or self.model.root_id,
+            props=dict(spec["defaults"]),
+            geometry={"manager": "place", "x": int(x), "y": int(y), "width": w, "height": h},
+        )
+        self.history.do(AddCommand(self.model, node, node.parent_id))
+        self.set_status(f"Added {type_key}")
+        return node
+
+    def _on_palette_drag(self, type_key, event):
+        # overridden once the real canvas is installed (Task 7)
+        pass
+
+    # --- toolbar commands -------------------------------------------------
+    def cmd_new(self):
+        if not messagebox.askokcancel("New project", "Discard the current design?"):
+            return
+        self._load_model(ProjectModel())
+        self.project_path = None
+        self.set_status("New project")
+
+    def _load_model(self, model: ProjectModel):
+        self.model = model
+        self.history = HistoryManager(self.model)
+        self.selected_id = None
+        self.model.subscribe(self._on_model_changed)
+        self._on_model_changed()
+
+    def cmd_open(self):
+        path = filedialog.askopenfilename(filetypes=[("VCTS project", "*.vcts.json"), ("All", "*.*")])
+        if not path:
+            return
+        try:
+            model = project_serializer.load(path)
+        except project_serializer.ProjectLoadError as e:
+            messagebox.showerror("Open failed", str(e))
+            self.set_status(f"Open failed: {e}", error=True)
+            return
+        self._load_model(model)
+        self.project_path = path
+        self.set_status(f"Opened {os.path.basename(path)}")
+
+    def cmd_save(self):
+        path = self.project_path or filedialog.asksaveasfilename(
+            defaultextension=".vcts.json", filetypes=[("VCTS project", "*.vcts.json")])
+        if not path:
+            return
+        project_serializer.save(self.model, path)
+        self.project_path = path
+        self.set_status(f"Saved {os.path.basename(path)}")
+
+    def cmd_undo(self):
+        self.history.undo()
+        self._on_model_changed()
+        self.set_status("Undo")
+
+    def cmd_redo(self):
+        self.history.redo()
+        self._on_model_changed()
+        self.set_status("Redo")
+
+    def _ensure_export_dir(self) -> str:
+        if not self.export_dir:
+            self.export_dir = tempfile.mkdtemp(prefix="vcts_preview_")
+        return self.export_dir
+
+    def cmd_preview(self):
+        d = self._ensure_export_dir()
+        code_generator.export_project(self.model, self.registry, d)
+        self.preview.start(d)
+        self.set_status("Preview running…")
+        self.after(400, self._poll_preview_errors)
+
+    def _poll_preview_errors(self):
+        err = self.preview.poll_errors()
+        if err:
+            self.set_status(err.strip().splitlines()[-1][:120], error=True)
+        if self.preview.is_running():
+            self.after(500, self._poll_preview_errors)
+
+    def cmd_stop(self):
+        self.preview.stop()
+        self.set_status("Preview stopped")
+
+    def cmd_export_project(self):
+        d = filedialog.askdirectory(title="Export project to folder")
+        if not d:
+            return
+        app_path = os.path.join(d, "app.py")
+        existing = open(app_path, encoding="utf-8").read() if os.path.exists(app_path) else None
+        code_generator.export_project(self.model, self.registry, d, existing_app=existing)
+        self.set_status(f"Exported project to {d}")
+
+    def cmd_export_single(self):
+        path = filedialog.asksaveasfilename(defaultextension=".py", filetypes=[("Python", "*.py")])
+        if not path:
+            return
+        existing = open(path, encoding="utf-8").read() if os.path.exists(path) else None
+        src = code_generator.generate_single_file(self.model, self.registry, existing)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(src)
+        self.set_status(f"Exported {os.path.basename(path)}")
+
+    def cmd_theme(self, value: str):
+        ctk.set_appearance_mode(value.lower())
+        self.model.set_settings(appearance=value.lower())
+        self.set_status(f"Theme: {value}")
+
+    def cmd_zoom_in(self):
+        self.zoom = min(300, self.zoom + 10)
+        self.toolbar.set_zoom(self.zoom)
+        self._apply_zoom()
+
+    def cmd_zoom_out(self):
+        self.zoom = max(30, self.zoom - 10)
+        self.toolbar.set_zoom(self.zoom)
+        self._apply_zoom()
+
+    def _apply_zoom(self):
+        pass  # real canvas honors zoom (Task 7)
+
+    def _on_close(self):
+        try:
+            self.preview.stop()
+        finally:
+            self.destroy()
