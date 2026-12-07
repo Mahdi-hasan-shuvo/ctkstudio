@@ -16,15 +16,20 @@ in ``app.py`` can reach every widget.
 """
 from __future__ import annotations
 
+import ast
 import keyword
 import os
 import re
+import tkinter
 
 GENERATED_BEGIN = "# region: generated"
 GENERATED_END = "# endregion"
 
 # props that are not real CTk constructor kwargs / handled specially
 _META_PROPS = {"font_family", "font_size", "font_weight", "command", "tabs"}
+
+# saved by older versions of the inspector, but CTk rejects them
+_UNSUPPORTED = {("Label", "border_width"), ("Label", "border_color"), ("ProgressBar", "state")}
 
 
 class GeneratedRegionError(Exception):
@@ -96,6 +101,8 @@ def _kwargs_for(node) -> list[str]:
             continue
         if value is None or value == "":
             continue
+        if (node.type, key) in _UNSUPPORTED:
+            continue
         if key == "values" and isinstance(value, str):
             items = [s.strip() for s in value.split(",") if s.strip()]
             parts.append(f"values={items!r}")
@@ -114,10 +121,6 @@ def _tab_names(node) -> list:
     return composite.tab_names(node)
 
 
-def _first_tab(node) -> str:
-    return _tab_names(node)[0]
-
-
 def _ordered_nodes(model):
     """Depth-first: every parent appears before its children."""
     out = []
@@ -131,12 +134,55 @@ def _ordered_nodes(model):
     return out
 
 
+def node_lines(node, ident, parent_ref, indent, registry) -> list[str]:
+    """Every line that creates and places one widget.
+
+    This is the single source of truth for how a widget looks: exports write
+    these lines to disk and the design canvas executes the very same lines.
+    """
+    from visual_customtkinter_studio.widgets import composite
+
+    if composite.is_composite(node.type):
+        return composite.generate(node, ident, parent_ref, indent, registry)
+
+    g = node.geometry
+    w, h = int(g["width"]), int(g["height"])
+    ref = f"{indent}app.{ident}"
+    # CTk widgets take width/height in the constructor, not in place()
+    kwargs = [f"width={w}", f"height={h}"] + _kwargs_for(node)
+    ctk_class = registry.get_spec(node.type)["ctk_class"]
+    lines = [f"{ref} = ctk.{ctk_class}({parent_ref}, {', '.join(kwargs)})"]
+
+    if node.type == "Tabview":                  # tabs must exist before their children
+        lines += [f"{ref}.add({tab!r})" for tab in _tab_names(node)]
+    if node.type == "ScrollableFrame":
+        # CTk applies width/height to the inner area only; pin the outer size
+        lines.append(f"{ref}._parent_frame.configure(width={w}, height={h})")
+        lines.append(f"{ref}._parent_frame.grid_propagate(False)")
+
+    manager = g.get("manager", "place")
+    if manager == "grid":
+        lines.append(f"{ref}.grid(row={g.get('row', 0)}, column={g.get('column', 0)}, padx=4, pady=4)")
+    elif manager == "pack":
+        lines.append(f"{ref}.pack(padx=4, pady=4)")
+    else:
+        lines.append(f"{ref}.place(x={int(g['x'])}, y={int(g['y'])})")
+    return lines
+
+
+def _component_source(model) -> str:
+    """Helper classes the generated UI needs (only when it uses them)."""
+    if any(n.type == "FileUpload" for n in model.nodes.values()):
+        from visual_customtkinter_studio.widgets import fileupload
+        return fileupload.COMPONENT_SOURCE.strip() + "\n\n\n"
+    return ""
+
+
 def _build_body(model, registry, indent="    ") -> str:
     """Emit the body of build_ui: creation + placement lines."""
     idents: dict[str, str] = {}
     taken: set = set()
     lines: list[str] = []
-    from visual_customtkinter_studio.widgets import composite
 
     for node in _ordered_nodes(model):
         ident = safe_identifier(node.name, taken)
@@ -147,9 +193,6 @@ def _build_body(model, registry, indent="    ") -> str:
             for suffix in ("_entry", "_button", "_files"):
                 taken.add(ident + suffix)
             taken.add("browse_" + ident)
-        spec = registry.get_spec(node.type)
-        ctk_class = spec["ctk_class"]
-
         # parent reference — a Tabview parents its children into a named tab
         if node.parent_id == model.root_id:
             parent_ref = "app"
@@ -165,32 +208,7 @@ def _build_body(model, registry, indent="    ") -> str:
             else:
                 parent_ref = f"app.{parent_ident}"
 
-        # composite / data-driven widgets emit their own block
-        if composite.is_composite(node.type):
-            lines.extend(composite.generate(node, ident, parent_ref, indent, registry))
-            continue
-
-        g = node.geometry
-        # CTk widgets require width/height in the constructor, not in place()
-        size_kwargs = [f"width={int(g['width'])}", f"height={int(g['height'])}"]
-        kwargs = size_kwargs + _kwargs_for(node)
-        lines.append(f"{indent}app.{ident} = ctk.{ctk_class}({parent_ref}, {', '.join(kwargs)})")
-
-        # a Tabview must create its tabs before children are parented into them
-        if node.type == "Tabview":
-            for tab in _tab_names(node):
-                lines.append(f"{indent}app.{ident}.add({tab!r})")
-
-        manager = g.get("manager", "place")
-        # children placed inside a Tabview tab use pack (the tab has no absolute geometry)
-        if node.parent_id != model.root_id and model.get(node.parent_id).type == "Tabview":
-            lines.append(f"{indent}app.{ident}.place(x={int(g['x'])}, y={int(g['y'])})")
-        elif manager == "grid":
-            lines.append(f"{indent}app.{ident}.grid(row={g.get('row', 0)}, column={g.get('column', 0)}, padx=4, pady=4)")
-        elif manager == "pack":
-            lines.append(f"{indent}app.{ident}.pack(padx=4, pady=4)")
-        else:
-            lines.append(f"{indent}app.{ident}.place(x={int(g['x'])}, y={int(g['y'])})")
+        lines.extend(node_lines(node, ident, parent_ref, indent, registry))
     if not lines:
         lines.append(f"{indent}pass")
     return "\n".join(lines)
@@ -198,76 +216,137 @@ def _build_body(model, registry, indent="    ") -> str:
 
 def generate_ui(model, registry) -> str:
     """Return the ``generated_ui.py`` source."""
-    body = _build_body(model, registry)
-    component_blocks = ""
-    if any(n.type == "FileUpload" for n in model.nodes.values()):
-        from visual_customtkinter_studio.widgets import fileupload
-        component_blocks += "\n" + fileupload.COMPONENT_SOURCE.strip() + "\n\n"
     return (
         '"""Auto-generated UI. DO NOT EDIT BY HAND — regenerated by Visual CustomTkinter Studio."""\n'
-        "import customtkinter as ctk\n\n"
-        f"{component_blocks}"
-        "\ndef build_ui(app):\n"
+        "import customtkinter as ctk\n\n\n"
+        f"{_component_source(model)}"
+        "def build_ui(app):\n"
         '    """Create every widget as an attribute on `app`."""\n'
-        f"{body}\n"
+        f"{_build_body(model, registry)}\n"
     )
+
+
+# --- custom code -----------------------------------------------------------
+def _is_method(node) -> bool:
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    args = node.args.posonlyargs + node.args.args
+    if args and args[0].arg in ("self", "cls"):
+        return True
+    return any(isinstance(d, ast.Name) and d.id in ("staticmethod", "classmethod", "property")
+               for d in node.decorator_list)
+
+
+def _split_custom_code(code: str):
+    """Split the Custom Code tab into module-level lines and class-body lines.
+
+    Functions taking ``self`` become methods of App; imports, variables, helper
+    functions and classes stay at module level, where methods can see them.
+    Each line is ``(text, custom_line_number)`` so errors can be mapped back.
+    """
+    src = code.split("\n")
+    if not code.strip():
+        return [], []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:                         # keep it; Python will report the error
+        return [], [("    " + t if t.strip() else "", i) for i, t in enumerate(src, 1)]
+
+    inside_string = set()                       # continuation lines must not be re-indented
+    for n in ast.walk(tree):
+        if isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))):
+            inside_string.update(range(n.lineno + 1, n.end_lineno + 1))
+
+    module, methods, start = [], [], 1
+    target = methods
+    for n in tree.body:
+        target = methods if _is_method(n) else module
+        target += [(src[i - 1], i) for i in range(start, n.end_lineno + 1)]
+        start = max(start, n.end_lineno + 1)
+    target += [(src[i - 1], i) for i in range(start, len(src) + 1)]
+
+    # `self.NAME` for a module-level NAME keeps working (older projects rely on it)
+    assigned = {t.id for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+                for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
+    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name) and n.value.id == "self"}
+    body = [(f"    {name} = {name}", None) for name in sorted(assigned & used)]
+    body += [(t if i in inside_string or not t.strip() else "    " + t, i) for t, i in methods]
+    return _trim(module), _trim(body)
+
+
+def _trim(lines):
+    while lines and not lines[0][0].strip():
+        lines = lines[1:]
+    while lines and not lines[-1][0].strip():
+        lines = lines[:-1]
+    return lines
+
+
+def _command_names(model) -> list[str]:
+    names = []
+    for node in model.nodes.values():
+        ident = command_ident(node.props.get("command"))
+        if ident and ident not in names:
+            names.append(ident)
+    return names
+
+
+def missing_handlers(model, source: str) -> list[str]:
+    """Commands the design uses that ``source`` (an existing app file) lacks."""
+    return [n for n in _command_names(model)
+            if not hasattr(tkinter.Tk, n) and not re.search(rf"\bdef {n}\(|\b{n}\s*=", source)]
+
+
+def _app_class(model):
+    """(module_lines, class_lines) shared by both export shapes."""
+    s = model.settings
+    custom = getattr(model, "custom_code", "") or ""
+    module, body = _split_custom_code(custom)
+    lines = [(t, None) for t in (
+        "class App(ctk.CTk):",
+        "    def __init__(self):",
+        "        super().__init__()",
+        f"        ctk.set_appearance_mode({s.get('appearance', 'dark')!r})",
+        f"        ctk.set_default_color_theme({s.get('color_theme', 'blue')!r})",
+        f"        self.title({s.get('title', 'My Application')!r})",
+        f"        self.geometry(\"{int(s.get('width', 900))}x{int(s.get('height', 600))}\")",
+        "        build_ui(self)",
+        "        if hasattr(self, 'setup'):",
+        "            self.setup()",
+        "",
+        "    # region: user-code  (your code — never overwritten by the designer)",
+    )]
+    if body:
+        lines += body
+    else:
+        lines += [("    def setup(self):", None),
+                  ('        """Runs once after the UI is built. Add startup logic here."""', None),
+                  ("        pass", None)]
+    # stub handlers that don't exist yet so the app always starts
+    for name in _command_names(model):
+        if f"def {name}(" not in custom and not hasattr(tkinter.Tk, name):
+            lines += [("", None), (f"    def {name}(self):", None),
+                      (f'        """TODO: implement {name}. Auto-stubbed by the designer."""', None),
+                      ("        pass", None)]
+    lines += [(t, None) for t in ("    # endregion", "", "", 'if __name__ == "__main__":',
+                                  "    app = App()", "    app.mainloop()", "")]
+    return module, lines
+
+
+def generate_app_with_map(model):
+    """Return (source, {app_line: custom_code_line})."""
+    module, cls = _app_class(model)
+    out = [("import customtkinter as ctk", None), ("from generated_ui import build_ui", None)]
+    if module:
+        out += [("", None)] + module
+    out += [("", None), ("", None)] + cls
+    return "\n".join(t for t, _ in out), {n: c for n, (_, c) in enumerate(out, 1) if c}
 
 
 def generate_app(model) -> str:
-    """Return the ``app.py`` source, injecting the user's custom code."""
-    import textwrap
-
-    s = model.settings
-    title = repr(s.get("title", "My Application"))
-    width = int(s.get("width", 900))
-    height = int(s.get("height", 600))
-    appearance = repr(s.get("appearance", "dark"))
-    theme = repr(s.get("color_theme", "blue"))
-
-    custom = (getattr(model, "custom_code", "") or "").strip()
-    if custom:
-        user_block = textwrap.indent(custom + "\n", "    ")
-    else:
-        user_block = (
-            "    def setup(self):\n"
-            '        """Runs once after the UI is built. Add startup logic here."""\n'
-            "        pass\n"
-        )
-
-    # Emit a stub for every widget command that the user has not defined yet,
-    # so the exported app always runs instead of crashing on a missing handler.
-    commands: list[str] = []
-    for node in model.nodes.values():
-        ident = command_ident(node.props.get("command"))
-        if ident and ident not in commands:
-            commands.append(ident)
-    for name in commands:
-        if f"def {name}(" not in custom:
-            user_block += (
-                f"\n    def {name}(self):\n"
-                f'        """TODO: implement {name}. Auto-stubbed by the designer."""\n'
-                "        pass\n"
-            )
-    return (
-        "import customtkinter as ctk\n"
-        "from generated_ui import build_ui\n\n\n"
-        "class App(ctk.CTk):\n"
-        "    def __init__(self):\n"
-        "        super().__init__()\n"
-        f"        ctk.set_appearance_mode({appearance})\n"
-        f"        ctk.set_default_color_theme({theme})\n"
-        f"        self.title({title})\n"
-        f'        self.geometry("{width}x{height}")\n'
-        "        build_ui(self)\n"
-        "        if hasattr(self, 'setup'):\n"
-        "            self.setup()\n\n"
-        "    # region: user-code  (your code — never overwritten by the designer)\n"
-        f"{user_block}"
-        "    # endregion\n\n\n"
-        'if __name__ == "__main__":\n'
-        "    app = App()\n"
-        "    app.mainloop()\n"
-    )
+    """Return the ``app.py`` source, including the user's custom code."""
+    return generate_app_with_map(model)[0]
 
 
 def generate_single_file(model, registry, existing_source: str | None) -> str:
@@ -275,6 +354,7 @@ def generate_single_file(model, registry, existing_source: str | None) -> str:
     body = _build_body(model, registry, indent="    ")
     generated_region = (
         f"{GENERATED_BEGIN}\n"
+        f"{_component_source(model)}"
         "def build_ui(app):\n"
         '    """Auto-generated. Rewritten on every regenerate — edit outside this region."""\n'
         f"{body}\n"
@@ -295,22 +375,15 @@ def generate_single_file(model, registry, existing_source: str | None) -> str:
         _old, post = rest.split(GENERATED_END, 1)
         return pre + generated_region + post
 
-    # fresh single-file scaffold
-    s = model.settings
+    # fresh single-file app: same class and custom code as a project export
+    module, cls = _app_class(model)
+    globals_block = "\n".join(t for t, _ in module)
     return (
         '"""Single-file CustomTkinter app from Visual CustomTkinter Studio."""\n'
-        "import customtkinter as ctk\n\n\n"
-        f"{generated_region}\n\n\n"
-        "class App(ctk.CTk):\n"
-        "    def __init__(self):\n"
-        "        super().__init__()\n"
-        f"        ctk.set_appearance_mode({repr(s.get('appearance', 'dark'))})\n"
-        f"        self.title({repr(s.get('title', 'My Application'))})\n"
-        f'        self.geometry("{int(s.get("width", 900))}x{int(s.get("height", 600))}")\n'
-        "        build_ui(self)\n\n"
-        "    # --- Your code below (preserved across regeneration) ---\n\n\n"
-        'if __name__ == "__main__":\n'
-        "    App().mainloop()\n"
+        "import customtkinter as ctk\n"
+        + (f"\n{globals_block}\n" if module else "")
+        + f"\n\n{generated_region}\n\n\n"
+        + "\n".join(t for t, _ in cls)
     )
 
 

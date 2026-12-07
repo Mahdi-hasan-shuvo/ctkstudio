@@ -1,14 +1,13 @@
-"""Right sidebar: the dynamic properties inspector.
+"""Right sidebar: the properties inspector.
 
-Shows editable fields for the selected widget, built from its registry
-``prop_schema`` plus a Layout section (name + x/y/width/height). Every edit is
-committed through the history manager, so changes update the canvas live and
-are undoable. The panel rebuilds its fields only when the *selection* changes;
-edits to the current widget just refresh field values, so typing never loses
-focus.
+Shows the selected widget's fields, or the app window's when nothing is
+selected. One form is built per widget type and then reused, so changing the
+selection only refreshes values. Every edit is validated, then committed
+through the history manager.
 """
 from __future__ import annotations
 
+import keyword
 import tkinter as tk
 from tkinter import colorchooser
 
@@ -16,14 +15,15 @@ import customtkinter as ctk
 
 from visual_customtkinter_studio import theme as T
 
+_WINDOW = "Window"
+_GEO = {"x": "X", "y": "Y", "width": "Width", "height": "Height"}
+
 
 class _Edit:
     """Generic undoable edit: a setter plus old/new values."""
 
     def __init__(self, setter, old, new):
-        self._setter = setter
-        self.old = old
-        self.new = new
+        self._setter, self.old, self.new = setter, old, new
 
     def apply(self):
         self._setter(self.new)
@@ -34,233 +34,216 @@ class _Edit:
 
 class PropertiesPanel(ctk.CTkFrame):
     def __init__(self, master, app):
-        super().__init__(master, fg_color=T.BG_PANEL, corner_radius=T.RADIUS,
-                         border_width=1, border_color=T.BORDER, width=288)
-        self.grid_propagate(False)
+        super().__init__(master, fg_color=T.BG_PANEL, corner_radius=0)
         self.app = app
-        self._node = None
-        self._current_id = None
-        self._value_widgets: dict[str, object] = {}
+        self._node = None                       # None: the app window
+        self._type = None
+        self._forms: dict[str, ctk.CTkFrame] = {}
+        self._fields: dict[str, dict] = {}      # type -> {key: field}
+        self._value_widgets: dict[str, dict] = {}
 
-        ctk.CTkLabel(self, text="  PROPERTIES", anchor="w", text_color=T.TEXT_DIM,
-                     font=(T.FONT_FAMILY, 11, "bold")).pack(fill="x", pady=(T.PAD, T.PAD_S), padx=T.PAD)
-        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        self.body.pack(fill="both", expand=True, padx=T.PAD_S, pady=(0, T.PAD))
-        self._show_empty()
+        ctk.CTkLabel(self, text="PROPERTIES", height=22, anchor="w", text_color=T.TEXT_DIM,
+                     font=(T.FONT_FAMILY, 11, "bold")).pack(fill="x", pady=(3, 2), padx=T.PAD + 4)
+        self.title = ctk.CTkLabel(self, text="", height=22, anchor="w", text_color=T.ACCENT,
+                                  font=(T.FONT_FAMILY, 13, "bold"))
+        self.title.pack(fill="x", padx=T.PAD + 4)
+        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        self.body.pack(fill="both", expand=True, padx=(T.PAD_S, 0), pady=(0, 2))
 
     # --- public ----------------------------------------------------------
     def show(self, node):
-        if node is None:
-            self._node = None
-            self._current_id = None
-            self._show_empty()
-            return
-        if node.id == self._current_id:
-            self._node = node
-            self._refresh_values()
-            return
         self._node = node
-        self._current_id = node.id
-        self._build_fields()
+        kind = node.type if node else _WINDOW
+        if kind != self._type:
+            if self._type:
+                self._forms[self._type].pack_forget()
+            self._type = kind
+            if kind not in self._forms:
+                self._build_form(kind)
+            self._forms[kind].pack(fill="x")
+            self.body._parent_canvas.yview_moveto(0)
+            self._value_widgets = self._fields[kind]
+        count = len(self.app.canvas_panel.selected_ids)
+        self.title.configure(text="App window" if node is None else
+                             f"{kind}  ({count} selected)" if count > 1 else kind)
+        for field in self._value_widgets.values():
+            if not field["editing"]():
+                field["set"](self._value(field))
 
-    # --- empty state -----------------------------------------------------
-    def _clear(self):
-        for w in self.body.winfo_children():
-            w.destroy()
-        self._value_widgets.clear()
+    def flush_pending(self):
+        """Commit a value that is still being typed (focus has not left yet)."""
+        for field in self._value_widgets.values():
+            if field["editing"]():
+                field["commit"]()
 
-    def _show_empty(self):
-        self._clear()
-        ctk.CTkLabel(self.body, text="Select a widget\nto edit its properties",
-                     text_color=T.TEXT_FAINT, font=(T.FONT_FAMILY, 12)).pack(pady=24)
+    # --- reading and writing values --------------------------------------
+    def _value(self, field):
+        where, key = field["where"], field["key"]
+        if where == "settings":
+            return self.app.model.settings.get(key, "")
+        if where == "name":
+            return self._node.name
+        return (self._node.geometry if where == "geo" else self._node.props).get(key, "")
 
-    # --- field building --------------------------------------------------
-    def _section(self, title):
-        ctk.CTkLabel(self.body, text=title.upper(), anchor="w", text_color=T.TEXT_FAINT,
-                     font=(T.FONT_FAMILY, 10, "bold")).pack(fill="x", pady=(T.PAD, 2), padx=2)
+    def _commit(self, field, new):
+        old = self._value(field)
+        if new == old or (new == "" and old is None):
+            return
+        model, where, key = self.app.model, field["where"], field["key"]
+        nid = self._node.id if self._node else None
 
-    def _row(self, label):
-        row = ctk.CTkFrame(self.body, fg_color="transparent")
-        row.pack(fill="x", pady=2, padx=2)
-        ctk.CTkLabel(row, text=label, anchor="w", width=104, text_color=T.TEXT_DIM,
-                     font=(T.FONT_FAMILY, 11)).pack(side="left")
-        return row
-
-    def _build_fields(self):
-        self._clear()
-        node = self._node
-        spec = self.app.registry.get_spec(node.type)
-
-        ctk.CTkLabel(self.body, text=node.type, anchor="w", text_color=T.ACCENT,
-                     font=(T.FONT_FAMILY, 13, "bold")).pack(fill="x", padx=2, pady=(2, 4))
-
-        # Layout section
-        self._section("Layout")
-        self._text_row("Name", node.name, lambda v: self._commit_name(v), key="__name__")
-        for key, lbl in [("x", "X"), ("y", "Y"), ("width", "Width"), ("height", "Height")]:
-            self._int_row(lbl, node.geometry.get(key, 0),
-                          lambda v, k=key: self._commit_geo(k, v), key="geo_" + key)
-
-        # Properties section (from schema)
-        self._section("Properties")
-        for field in spec["prop_schema"]:
-            self._schema_field(field)
-
-    def _schema_field(self, field):
-        key, label, kind = field["key"], field["label"], field["kind"]
-        value = self._node.props.get(key, "")
-        if kind == "bool":
-            self._bool_row(label, bool(value), lambda v, k=key: self._commit_prop(k, v), key)
-        elif kind == "choice":
-            self._choice_row(label, str(value), field.get("choices") or [],
-                             lambda v, k=key: self._commit_prop(k, v), key)
-        elif kind == "color":
-            self._color_row(label, str(value), lambda v, k=key: self._commit_prop(k, v), key)
-        elif kind == "int":
-            self._int_row(label, value if value != "" else "",
-                          lambda v, k=key: self._commit_prop(k, v), key)
-        else:
-            self._text_row(label, str(value), lambda v, k=key: self._commit_prop(k, v), key)
-
-    # --- field widgets ---------------------------------------------------
-    def _entry(self, row):
-        e = ctk.CTkEntry(row, height=28, fg_color=T.BG_ELEV, border_color=T.BORDER,
-                         font=(T.FONT_FAMILY, 11))
-        e.pack(side="left", fill="x", expand=True)
-        return e
-
-    def _text_row(self, label, value, commit, key):
-        row = self._row(label)
-        e = self._entry(row)
-        e.insert(0, "" if value is None else str(value))
-        e.bind("<Return>", lambda ev: commit(e.get()))
-        e.bind("<FocusOut>", lambda ev: commit(e.get()))
-        self._value_widgets[key] = ("entry", e)
-
-    def _int_row(self, label, value, commit, key):
-        row = self._row(label)
-        e = self._entry(row)
-        e.insert(0, "" if value == "" else str(value))
-
-        def do_commit(_e=None):
-            raw = e.get().strip()
-            if raw == "":
+        def setter(v):
+            if where == "settings":
+                model.set_settings(**{key: v})
                 return
-            try:
-                commit(int(float(raw)))
-            except ValueError:
-                e.delete(0, "end")
-                cur = self._current_int(key)
-                e.insert(0, str(cur))
-
-        e.bind("<Return>", do_commit)
-        e.bind("<FocusOut>", do_commit)
-        self._value_widgets[key] = ("entry", e)
-
-    def _bool_row(self, label, value, commit, key):
-        row = self._row(label)
-        sw = ctk.CTkSwitch(row, text="", width=40, command=lambda: commit(bool(sw.get())))
-        if value:
-            sw.select()
-        sw.pack(side="left")
-        self._value_widgets[key] = ("switch", sw)
-
-    def _choice_row(self, label, value, choices, commit, key):
-        row = self._row(label)
-        choices = choices or [value or ""]
-        om = ctk.CTkOptionMenu(row, values=[str(c) for c in choices], height=28,
-                               fg_color=T.BG_ELEV, button_color=T.BORDER,
-                               font=(T.FONT_FAMILY, 11), command=lambda v: commit(v))
-        if value in [str(c) for c in choices]:
-            om.set(value)
-        om.pack(side="left", fill="x", expand=True)
-        self._value_widgets[key] = ("option", om)
-
-    def _color_row(self, label, value, commit, key):
-        row = self._row(label)
-        e = self._entry(row)
-        e.insert(0, "" if value is None else str(value))
-        swatch = tk.Label(row, width=2, bg=self._safe_color(value), relief="solid", bd=1)
-        swatch.pack(side="right", padx=(4, 0))
-
-        def pick():
-            init = e.get() or "#3b82f6"
-            rgb, hexv = colorchooser.askcolor(color=self._safe_color(init), parent=self)
-            if hexv:
-                e.delete(0, "end")
-                e.insert(0, hexv)
-                swatch.configure(bg=hexv)
-                commit(hexv)
-
-        swatch.bind("<Button-1>", lambda ev: pick())
-        e.bind("<Return>", lambda ev: commit(e.get()))
-        e.bind("<FocusOut>", lambda ev: commit(e.get()))
-        self._value_widgets[key] = ("color", (e, swatch))
-
-    def _safe_color(self, value):
-        value = (value or "").strip()
-        if value.startswith("#") and len(value) in (4, 7):
-            return value
-        return T.BG_ELEV
-
-    # --- refresh (no rebuild) --------------------------------------------
-    def _current_int(self, key):
-        node = self._node
-        if key.startswith("geo_"):
-            return node.geometry.get(key[4:], 0)
-        return node.props.get(key, 0)
-
-    def _refresh_values(self):
-        node = self._node
-        focused = self.focus_get()
-        for key, (kind, widget) in self._value_widgets.items():
-            if key == "__name__":
-                val = node.name
-            elif key.startswith("geo_"):
-                val = node.geometry.get(key[4:], "")
+            node = model.get(nid)
+            if where == "name":
+                node.name = v
+            elif where == "geo":
+                node.geometry[key] = v
+            elif v == "":
+                node.props.pop(key, None)       # empty means "use the CTk default"
             else:
-                val = node.props.get(key, "")
-            if kind == "entry" or kind == "color":
-                entry = widget[0] if kind == "color" else widget
-                if entry is focused:
-                    continue
-                entry.delete(0, "end")
-                entry.insert(0, "" if val == "" or val is None else str(val))
-                if kind == "color":
-                    widget[1].configure(bg=self._safe_color(str(val)))
-
-    # --- commits ---------------------------------------------------------
-    def _commit_prop(self, key, new):
-        node = self._node
-        old = node.props.get(key, "")
-        if old == new:
-            return
-        nid = node.id
-        self.app.history.do(_Edit(lambda v: self.app.model.set_prop(nid, key, v), old, new))
-
-    def _commit_geo(self, key, new):
-        node = self._node
-        old = node.geometry.get(key)
-        if old == new:
-            return
-        nid = node.id
-
-        def setter(v):
-            self.app.model.get(nid).geometry[key] = v
-            self.app.model._notify()
+                node.props[key] = v
+            model._notify()
 
         self.app.history.do(_Edit(setter, old, new))
 
-    def _commit_name(self, new):
-        node = self._node
-        new = (new or "").strip()
-        old = node.name
-        if not new or old == new:
+    def _commit_text(self, field, raw):
+        """Validate what was typed; on a problem, explain it and restore the value."""
+        try:
+            value = self._parse(field, raw)
+        except ValueError as problem:
+            self.app.set_status(f"{field['label']}: {problem}", error=True)
+            field["set"](self._value(field))
             return
-        nid = node.id
+        self._commit(field, value)
 
-        def setter(v):
-            self.app.model.get(nid).name = v
-            self.app.model._notify()
+    def _parse(self, field, raw):
+        kind, where = field["kind"], field["where"]
+        if where == "name":
+            return self._check_name(raw.strip())
+        if kind == "int":
+            raw = raw.strip()
+            if raw == "" and where == "props":
+                return ""
+            try:
+                value = int(float(raw))
+            except ValueError:
+                raise ValueError("enter a whole number") from None
+            if field["key"] in ("width", "height") and value < 1 or where == "settings" and value < 100:
+                raise ValueError("that is too small")
+            if value < 0 and where == "props" and field["key"] not in ("from_", "to"):
+                raise ValueError("cannot be negative")
+            return value
+        if kind == "color" and raw.strip():
+            raw = raw.strip()
+            if raw == "transparent" and field["key"] == "fg_color":
+                return raw
+            try:
+                self.winfo_rgb(raw)
+            except tk.TclError:
+                raise ValueError(f"“{raw}” is not a colour (try #3b82f6)") from None
+            return raw
+        return raw
 
-        self.app.history.do(_Edit(setter, old, new))
+    def _check_name(self, name):
+        if name == self._node.name:
+            return name
+        if not name.isidentifier() or keyword.iskeyword(name):
+            raise ValueError("use letters, digits and _ (it becomes self.<name>)")
+        if hasattr(ctk.CTk, name) or name in ("tk", "children", "master", "setup"):
+            raise ValueError(f"“{name}” is reserved by the window itself")
+        if any(n.name == name for n in self.app.model.nodes.values()):
+            raise ValueError(f"another widget is already called “{name}”")
+        return name
+
+    # --- building a form -------------------------------------------------
+    def _build_form(self, kind):
+        self._forms[kind] = self._form = ctk.CTkFrame(self.body, fg_color="transparent")
+        self._fields[kind] = self._building = {}
+        if kind == _WINDOW:
+            self._section("Window")
+            self._add("settings", "title", "Title", "text")
+            self._add("settings", "width", "Width", "int")
+            self._add("settings", "height", "Height", "int")
+            ctk.CTkLabel(self._form, text="Select a widget to edit it.\nDrag one from the left to add it.",
+                         justify="left", anchor="w", text_color=T.TEXT_DIM,
+                         font=(T.FONT_FAMILY, 11)).pack(fill="x", padx=4, pady=16)
+            return
+        self._section("Layout")
+        self._add("name", "__name__", "Name", "text")
+        for key, label in _GEO.items():
+            self._add("geo", key, label, "int")
+        self._section("Properties")
+        for f in self.app.registry.get_spec(kind)["prop_schema"]:
+            self._add("props", f["key"], f["label"], f["kind"], f.get("choices"))
+
+    def _section(self, title):
+        ctk.CTkLabel(self._form, text=title.upper(), height=20, anchor="w", text_color=T.TEXT_FAINT,
+                     font=(T.FONT_FAMILY, 10, "bold")).pack(fill="x", pady=(6, 1), padx=4)
+
+    def _add(self, where, key, label, kind, choices=None):
+        row = ctk.CTkFrame(self._form, fg_color="transparent")
+        row.pack(fill="x", pady=1, padx=(4, 2))
+        ctk.CTkLabel(row, text=label, anchor="w", width=112, height=26, text_color=T.TEXT_DIM,
+                     font=(T.FONT_FAMILY, 11)).pack(side="left")
+        field = {"where": where, "key": key, "label": label, "kind": kind, "editing": lambda: False}
+        {"bool": self._switch, "choice": self._choice}.get(kind, self._entry)(row, field, choices)
+        self._building["geo_" + key if where == "geo" else key] = field
+
+    def _switch(self, row, field, _choices):
+        sw = ctk.CTkSwitch(row, text="", width=40, height=26, command=lambda: self._commit(field, bool(sw.get())))
+        sw.pack(side="left")
+        field["widget"] = sw
+        field["set"] = lambda v: sw.select() if v is True or str(v).lower() == "true" else sw.deselect()
+
+    def _choice(self, row, field, choices):
+        om = ctk.CTkOptionMenu(row, values=list(choices), height=26, width=60, fg_color=T.BG_ELEV, button_color=T.BORDER,
+                               text_color=T.TEXT, font=(T.FONT_FAMILY, 11), command=lambda v: self._commit(field, v))
+        om.pack(side="left", fill="x", expand=True)
+        field["widget"] = om
+        field["set"] = lambda v: om.set(v or choices[0])
+
+    def _entry(self, row, field, _choices):
+        e = ctk.CTkEntry(row, height=26, width=60, fg_color=T.BG_ELEV, border_color=T.BORDER, border_width=1,
+                         text_color=T.TEXT, font=(T.FONT_FAMILY, 11))
+        swatch = None
+        if field["kind"] == "color":
+            swatch = tk.Label(row, width=2, relief="solid", bd=1, cursor="hand2")
+            swatch.pack(side="right", padx=(4, 0))
+            swatch.bind("<Button-1>", lambda ev: self._pick_color(field))
+        e.pack(side="left", fill="x", expand=True)
+
+        def set_value(v):
+            field["shown"] = text = "" if v is None else str(v)
+            if e.get() != text:
+                e.delete(0, "end")
+                e.insert(0, text)
+            if swatch is not None:
+                try:
+                    swatch.configure(bg=text or T.BG_ELEV)
+                except tk.TclError:             # "transparent"
+                    swatch.configure(bg=T.BG_ELEV)
+
+        def commit(_event=None):
+            typed = e.get()
+            if typed != field["shown"]:
+                field["shown"] = typed          # no longer pending, whatever the outcome
+                self._commit_text(field, typed)
+
+        def cancel(_event):
+            set_value(self._value(field))
+            self.app.canvas_panel.canvas.focus_set()
+
+        # text that differs from what we last showed is being typed: refreshes leave it alone
+        field.update(widget=e, set=set_value, commit=commit, shown="", editing=lambda: e.get() != field["shown"])
+        e.bind("<Return>", commit)
+        e.bind("<FocusOut>", commit)
+        e.bind("<Escape>", cancel)
+
+    def _pick_color(self, field):
+        current = str(self._value(field))
+        _rgb, color = colorchooser.askcolor(color=current if current.startswith("#") else T.ACCENT, parent=self)
+        if color:
+            self._commit(field, color)

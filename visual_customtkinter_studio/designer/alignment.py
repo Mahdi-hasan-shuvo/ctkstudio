@@ -56,3 +56,30 @@ def guide_snaps(moving, others, threshold: int = 6):
     if hguide is not None:
         guides.append(("h", int(round(hguide))))
     return snapped_x, snapped_y, guides
+
+
+def snap_move(box, others, dx, dy, grid: int = GRID, threshold: float = 5):
+    """Where a dragged ``(x, y, w, h)`` lands: sibling edges win, then the grid.
+
+    Returns ``(x, y, guides)``. ``grid=1`` with no ``others`` moves freely.
+    """
+    x, y, w, h = box
+    rx, ry = x + dx, y + dy
+    gx, gy, guides = guide_snaps((rx, ry, w, h), others, threshold)
+    kinds = {k for k, _ in guides}
+    return (gx if "v" in kinds else snap(rx, grid), gy if "h" in kinds else snap(ry, grid), guides)
+
+
+def resize_box(box, handle: str, dx, dy, grid: int = GRID, min_size=(20, 16)):
+    """Resize ``(x, y, w, h)`` by one handle; the opposite edges never move."""
+    x, y, w, h = box
+    left, top, right, bottom = x, y, x + w, y + h
+    if "e" in handle:
+        right = max(snap(right + dx, grid), left + min_size[0])
+    if "w" in handle:
+        left = min(snap(left + dx, grid), right - min_size[0])
+    if "s" in handle:
+        bottom = max(snap(bottom + dy, grid), top + min_size[1])
+    if "n" in handle:
+        top = min(snap(top + dy, grid), bottom - min_size[1])
+    return left, top, right - left, bottom - top

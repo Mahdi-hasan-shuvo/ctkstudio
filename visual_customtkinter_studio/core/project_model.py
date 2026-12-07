@@ -7,7 +7,7 @@ refresh, and so the history manager can wrap them as undoable commands.
 """
 from __future__ import annotations
 
-import copy
+from contextlib import contextmanager
 from typing import Callable, Optional
 
 from visual_customtkinter_studio.core.widget_node import WidgetNode, new_node
@@ -17,6 +17,8 @@ class ProjectModel:
     def __init__(self):
         self.nodes: dict[str, WidgetNode] = {}
         self._observers: list[Callable[[], None]] = []
+        self._batch_depth = 0
+        self._batch_dirty = False
         root = new_node("Window", "App", None)
         root.geometry = {"manager": "root", "x": 0, "y": 0, "width": 900, "height": 600}
         self.root_id = root.id
@@ -35,7 +37,22 @@ class ProjectModel:
     def subscribe(self, callback: Callable[[], None]):
         self._observers.append(callback)
 
+    @contextmanager
+    def batch(self):
+        """Collapse every notification inside the block into one at the end."""
+        self._batch_depth += 1
+        try:
+            yield
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0 and self._batch_dirty:
+                self._batch_dirty = False
+                self._notify()
+
     def _notify(self):
+        if self._batch_depth:
+            self._batch_dirty = True
+            return
         for cb in list(self._observers):
             cb()
 
@@ -80,14 +97,17 @@ class ProjectModel:
         self._notify()
         return subtree
 
-    def restore_subtree(self, nodes: list[WidgetNode], parent_id: str):
-        """Re-insert a previously removed subtree (used by undo)."""
+    def index_in_parent(self, node_id: str) -> int:
+        return self.nodes[self.nodes[node_id].parent_id].children.index(node_id)
+
+    def restore_subtree(self, nodes: list[WidgetNode], parent_id: str, index: Optional[int] = None):
+        """Re-insert a previously removed subtree (used by undo), at ``index`` if given."""
         for n in nodes:
             self.nodes[n.id] = n
         root = nodes[0]
         parent = self.nodes.get(parent_id)
         if parent is not None and root.id not in parent.children:
-            parent.children.append(root.id)
+            parent.children.insert(len(parent.children) if index is None else index, root.id)
         self._notify()
 
     def move(self, node_id: str, x: int, y: int):
@@ -104,14 +124,15 @@ class ProjectModel:
         self.nodes[node_id].props[key] = value
         self._notify()
 
-    def reparent(self, node_id: str, new_parent_id: str, x: int, y: int):
+    def reparent(self, node_id: str, new_parent_id: str, x: int, y: int, index: Optional[int] = None):
         node = self.nodes[node_id]
         if node.parent_id and node.parent_id in self.nodes:
             old = self.nodes[node.parent_id]
             if node_id in old.children:
                 old.children.remove(node_id)
         node.parent_id = new_parent_id
-        self.nodes[new_parent_id].children.append(node_id)
+        siblings = self.nodes[new_parent_id].children
+        siblings.insert(len(siblings) if index is None else index, node_id)
         node.geometry["x"], node.geometry["y"] = x, y
         self._notify()
 

@@ -136,7 +136,7 @@ def import_source(code: str, registry):
         geo = specs[name]["geo"]
         geo["manager"] = f.attr
         for kw in call.keywords:
-            if kw.arg in ("x", "y", "width", "height"):
+            if kw.arg in ("x", "y", "width", "height", "row", "column"):
                 v = _literal(kw.value)
                 if isinstance(v, (int, float)):
                     geo[kw.arg] = int(v)
@@ -164,6 +164,7 @@ def import_source(code: str, registry):
                  "x": spec["geo"].get("x", 20), "y": spec["geo"].get("y", 20),
                  "width": spec["geo"].get("width", dsize[0]),
                  "height": spec["geo"].get("height", dsize[1])}
+            g.update({k: spec["geo"][k] for k in ("row", "column") if k in spec["geo"]})
             node = new_node(spec["type"], name, parent_id, props=spec["props"], geometry=g)
             model.add(node, parent_id)
             name_to_id[name] = node.id

@@ -1,9 +1,9 @@
 """Run a generated app in an isolated subprocess.
 
 The builder never executes user code in its own process. ``start`` launches
-``python app.py`` in the project directory with its stderr piped; a daemon
-reader thread drains stderr into a queue so the UI never blocks. ``poll_errors``
-returns captured error text, rewriting ``File "...", line N`` tracebacks into a
+``python app.py`` in the project directory; daemon threads drain stdout and
+stderr into a queue so the UI never blocks. ``poll_output`` returns everything
+printed so far; ``poll_errors`` returns only error text, rewriting ``File "...", line N`` tracebacks into a
 friendly ``line N: ...`` reference.
 """
 from __future__ import annotations
@@ -36,29 +36,32 @@ def summarize_error(text: str) -> str:
 class PreviewEngine:
     def __init__(self):
         self._proc: subprocess.Popen | None = None
-        self._queue: "queue.Queue[str]" = queue.Queue()
-        self._reader: threading.Thread | None = None
+        self._queue: "queue.Queue[tuple[str, str]]" = queue.Queue()
+        self._readers: list[threading.Thread] = []
 
     def start(self, project_dir: str, entry: str = "app.py"):
         """Launch the generated app. Stops any previous preview first."""
         self.stop()
-        # drain any leftover output
-        while not self._queue.empty():
-            self._queue.get_nowait()
+        self._queue = queue.Queue()      # late output of the old process is dropped
         self._proc = subprocess.Popen(
-            [sys.executable, entry],
+            [sys.executable, "-u", entry],
             cwd=project_dir,
-            stdout=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
-        self._reader = threading.Thread(target=self._pump, args=(self._proc,), daemon=True)
-        self._reader.start()
+        self._readers = [
+            threading.Thread(target=self._pump, args=(name, pipe, self._queue), daemon=True)
+            for name, pipe in (("out", self._proc.stdout), ("err", self._proc.stderr))]
+        for t in self._readers:
+            t.start()
 
-    def _pump(self, proc: subprocess.Popen):
-        assert proc.stderr is not None
-        for line in proc.stderr:
-            self._queue.put(line)
+    @staticmethod
+    def _pump(name, pipe, q):
+        for line in pipe:
+            q.put((name, line))
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -70,8 +73,8 @@ class PreviewEngine:
                 self._proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
                 pass
-        if self._reader is not None:
-            self._reader.join(timeout=1.0)
+        for t in self._readers:
+            t.join(timeout=1.0)
 
     def stop(self):
         """Terminate the preview if running. Idempotent."""
@@ -83,11 +86,20 @@ class PreviewEngine:
                 self._proc.kill()
         self._proc = None
 
+    def poll_output(self) -> list[tuple[str, str]]:
+        """Drain captured output as ``("out" | "err", line)`` pairs."""
+        out = []
+        while not self._queue.empty():
+            out.append(self._queue.get_nowait())
+        return out
+
+    def is_drained(self) -> bool:
+        """True once the process has ended and all of its output was read."""
+        return not self.is_running() and self._queue.empty() and not any(t.is_alive() for t in self._readers)
+
     def poll_errors(self) -> str | None:
         """Return captured stderr (friendly line refs), or None if empty."""
-        chunks = []
-        while not self._queue.empty():
-            chunks.append(self._queue.get_nowait())
+        chunks = [text for name, text in self.poll_output() if name == "err"]
         if not chunks:
             return None
         raw = "".join(chunks)

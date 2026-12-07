@@ -44,12 +44,13 @@ class RemoveCommand(Command):
 
     def apply(self):
         self.parent_id = self.model.get(self.node_id).parent_id
+        self.index = self.model.index_in_parent(self.node_id)
         removed = self.model.remove(self.node_id)
         # deep-copy so later edits can't corrupt the undo snapshot
         self._snapshot = [copy.deepcopy(n) for n in removed]
 
     def revert(self):
-        self.model.restore_subtree([copy.deepcopy(n) for n in self._snapshot], self.parent_id)
+        self.model.restore_subtree([copy.deepcopy(n) for n in self._snapshot], self.parent_id, self.index)
 
 
 class MoveCommand(Command):
@@ -103,13 +104,15 @@ class ReparentCommand(Command):
         self.new_xy = (new_x, new_y)
         node = model.get(node_id)
         self.old_parent_id = node.parent_id
+        self.old_index = None
         self.old_xy = (node.geometry["x"], node.geometry["y"])
 
     def apply(self):
+        self.old_index = self.model.index_in_parent(self.node_id)
         self.model.reparent(self.node_id, self.new_parent_id, *self.new_xy)
 
     def revert(self):
-        self.model.reparent(self.node_id, self.old_parent_id, *self.old_xy)
+        self.model.reparent(self.node_id, self.old_parent_id, *self.old_xy, index=self.old_index)
 
 
 class AddSubtreeCommand(Command):
@@ -150,23 +153,27 @@ class HistoryManager:
         self._redo: list[Command] = []
 
     def do(self, command: Command):
-        command.apply()
-        self._undo.append(command)
-        self._redo.clear()
+        # batch: observers run once, after the stacks are up to date
+        with self.model.batch():
+            command.apply()
+            self._undo.append(command)
+            self._redo.clear()
 
     def undo(self):
         if not self._undo:
             return
-        cmd = self._undo.pop()
-        cmd.revert()
-        self._redo.append(cmd)
+        with self.model.batch():
+            cmd = self._undo.pop()
+            cmd.revert()
+            self._redo.append(cmd)
 
     def redo(self):
         if not self._redo:
             return
-        cmd = self._redo.pop()
-        cmd.apply()
-        self._undo.append(cmd)
+        with self.model.batch():
+            cmd = self._redo.pop()
+            cmd.apply()
+            self._undo.append(cmd)
 
     def can_undo(self) -> bool:
         return bool(self._undo)

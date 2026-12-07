@@ -1,26 +1,13 @@
 """The FileUpload component (V3): a professional, reusable file-upload widget.
 
-Three concerns live here, kept separate:
-
 * ``register(reg)`` — the registry spec (type ``FileUpload``) and its editable props.
-* ``render_preview(node, parent)`` — a *visual* preview for the design canvas
-  (no dialogs, no handlers — the canvas never runs user actions).
-* ``COMPONENT_SOURCE`` + ``instance_line(...)`` — the self-contained, fully
-  functional ``_FileUpload`` class emitted into exported code, plus the line that
-  instantiates it. The exported component does the real work: browse (single/
-  multiple/folder), external drag-and-drop (tkinterdnd2, graceful fallback),
-  validation (extension/existence/size), clear, and ``process_files``.
-
-The two renderings are deliberately separate: the preview only has to *look*
-right; the exported class has to *work* standalone with no dependency on this
-package.
+* ``COMPONENT_SOURCE`` — the self-contained ``_FileUpload`` class emitted into
+  exported code. The design canvas instantiates this same class.
+* ``instance_line(...)`` — the generated lines that create one instance.
 """
 from __future__ import annotations
 
-import customtkinter as ctk
-
 from visual_customtkinter_studio.core.widget_registry import prop_field
-from visual_customtkinter_studio import theme as T
 
 TYPE = "FileUpload"
 DEFAULTS = {
@@ -88,40 +75,6 @@ def parse_drop_data(data):
                 j += 1
             paths.append(data[i:j]); i = j
     return [p for p in paths if p]
-
-
-# --------------------------------------------------------------------------
-# design-canvas preview (visual only)
-# --------------------------------------------------------------------------
-def render_preview(node, parent):
-    p = node.props
-    frame = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=T.RADIUS)
-    if p.get("title", ""):
-        ctk.CTkLabel(frame, text=p.get("title", "File Upload"),
-                     font=(T.FONT_FAMILY, 13, "bold")).pack(anchor="w", padx=10, pady=(8, 2))
-    zone = ctk.CTkFrame(frame, fg_color=T.BG_CANVAS, corner_radius=8, height=56,
-                        border_width=1, border_color=T.BORDER)
-    zone.pack(fill="x", padx=10, pady=4)
-    zone.pack_propagate(False)
-    ctk.CTkLabel(zone, text="⬆  " + p.get("placeholder", "Drag files here or click Browse"),
-                 text_color=T.TEXT_DIM).pack(expand=True)
-    row = ctk.CTkFrame(frame, fg_color="transparent")
-    row.pack(fill="x", padx=10, pady=2)
-    ctk.CTkButton(row, text=p.get("button_text", "Browse Files"), width=110, height=26).pack(side="left")
-    if _as_bool(p.get("allow_folders", False)):
-        ctk.CTkButton(row, text="Browse Folder", width=110, height=26).pack(side="left", padx=(6, 0))
-    if _as_bool(p.get("show_clear", True)):
-        ctk.CTkButton(row, text="Clear", width=60, height=26, fg_color="transparent",
-                      border_width=1).pack(side="right")
-    if _as_bool(p.get("show_path", True)):
-        ctk.CTkEntry(frame, placeholder_text="File path", height=28).pack(fill="x", padx=10, pady=3)
-    if _as_bool(p.get("show_name", True)):
-        ctk.CTkLabel(frame, text="No file selected", anchor="w",
-                     text_color=T.TEXT_FAINT).pack(fill="x", padx=10)
-    dnd = "drag-drop ON" if _as_bool(p.get("allow_dnd", True)) else "drag-drop off"
-    ctk.CTkLabel(frame, text=dnd, anchor="w", text_color=T.TEXT_FAINT,
-                 font=(T.FONT_FAMILY, 9)).pack(fill="x", padx=10, pady=(0, 6))
-    return frame
 
 
 # --------------------------------------------------------------------------
@@ -329,7 +282,8 @@ class _FileUpload(ctk.CTkFrame):
         return [p for p in paths if p]
 
     def on_file_drop(self, event):
-        self._set_paths(self._parse_drop_data(event.data))
+        paths = self._parse_drop_data(event.data)
+        self._set_paths(paths if self.allow_multiple else paths[:1])
         try:
             self.drop_zone.configure(border_color=("gray70", "gray30"))
         except Exception:

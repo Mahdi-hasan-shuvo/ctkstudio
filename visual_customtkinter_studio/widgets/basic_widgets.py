@@ -30,7 +30,7 @@ def register_all(reg):
             prop_field("text", "Text", "text", widget_specific=True),
             prop_field("anchor", "Anchor", "choice",
                        choices=["center", "w", "e", "n", "s"], widget_specific=True),
-            *_appearance(),
+            *_appearance(include_border=False),
             *_font(),
         ],
         category="Basic",
@@ -150,7 +150,6 @@ def register_all(reg):
             prop_field("progress_color", "Progress color", "color", widget_specific=True),
             prop_field("corner_radius", "Corner radius", "int"),
             prop_field("border_width", "Border width", "int"),
-            *_state(),
         ],
         category="Basic",
     )

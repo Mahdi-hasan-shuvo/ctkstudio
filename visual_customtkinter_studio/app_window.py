@@ -2,13 +2,16 @@
 
 Owns the single source of truth (ProjectModel), the history manager, the
 widget registry, and the preview engine, and wires the five panes together:
-toolbar (top), widget library (left), design canvas (center), properties
-inspector (right), and code editor (bottom). Panels observe the model and
+toolbar (top), widget library (left), design canvas and code editor (centre),
+and properties inspector (right). Panels observe the model and
 refresh themselves on every change.
 """
 from __future__ import annotations
 
+import copy
+import json
 import os
+import shutil
 import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog
@@ -34,14 +37,89 @@ from visual_customtkinter_studio.panels.code_editor import CodeEditor
 from visual_customtkinter_studio.designer.canvas import DesignCanvas
 
 
+class _Panes(tk.PanedWindow):
+    """Draggable panes that keep their proportions when the window resizes.
+
+    ``sizes`` holds each divider as a share (float) of the total, or as a fixed
+    pixel size (int) of the pane before (> 0) or after (< 0) it. A paned window
+    ignores what its children ask for, so content can never block a divider.
+    """
+
+    def __init__(self, master, orient, defaults):
+        super().__init__(master, orient=orient, bg=T.BORDER, bd=0, sashwidth=6, sashpad=0, sashrelief="flat",
+                         opaqueresize=True, width=1, height=1)
+        self.vertical = orient == "vertical"
+        self.defaults, self.sizes = list(defaults), list(defaults)
+        self._mins = []
+        self._arranging = None
+        self.bind("<Configure>", self._on_configure)
+        self.bind("<B1-Motion>", lambda e: self.after_idle(self._remember))
+        self.bind("<ButtonRelease-1>", lambda e: self._remember())
+        self.bind("<Double-Button-1>", self._reset)
+
+    def add_pane(self, widget, minsize, stretch="always"):
+        self.add(widget, minsize=minsize, stretch=stretch)
+        self._mins.append(minsize)
+
+    def _on_configure(self, _event):
+        self.arrange()                          # now, so nothing lags behind the window edge,
+        if not self._arranging:                 # and after Tk has done its own distribution
+            self._arranging = self.after_idle(self._arrange_again)
+
+    def _arrange_again(self):
+        self._arranging = None
+        self.arrange()
+
+    def _total(self):
+        return self.winfo_height() if self.vertical else self.winfo_width()
+
+    def _visible(self):
+        return [i for i, p in enumerate(self.panes()) if not self.getboolean(self.panecget(p, "hide"))]
+
+    def arrange(self):
+        """Place every divider from the remembered sizes, within the minimums."""
+        total, shown = self._total(), self._visible()
+        if total <= 1 or len(shown) < 2:
+            return
+        for k in range(len(self.sizes)):
+            if k not in shown or not any(i > k for i in shown):
+                continue                        # this divider is hidden with its pane
+            size = self.sizes[k]
+            pos = size * total if isinstance(size, float) else size if size > 0 else total + size - 6
+            low = sum(self._mins[i] + 6 for i in shown if i <= k) - 6
+            high = total - sum(self._mins[i] + 6 for i in shown if i > k)
+            pos = int(max(low, min(pos, high)))
+            self.sash_place(k, *((1, pos) if self.vertical else (pos, 1)))
+            self.update_idletasks()
+
+    def _remember(self):
+        total, shown = self._total(), self._visible()
+        if len(shown) != len(self.panes()) or total <= 1:
+            return
+        for k, size in enumerate(self.sizes):
+            pos = self.sash_coord(k)[1 if self.vertical else 0]
+            self.sizes[k] = pos / total if isinstance(size, float) else pos if size > 0 else pos + 6 - total
+
+    def _reset(self, event):
+        hit = self.tk.splitlist(self.identify(event.x, event.y))        # e.g. (0, "sash")
+        if hit:
+            k = int(hit[0])
+            self.sizes[k] = self.defaults[k]
+            self.arrange()
+
+    def set_hidden(self, widget, hidden):
+        self.paneconfigure(widget, hide=hidden)
+        self.update_idletasks()
+        self.arrange()
+
+
 class App(ctk.CTk):
     def __init__(self):
         super().__init__()
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
-        self.title("Visual CustomTkinter Studio")
         self.geometry("1360x860")
-        self.minsize(1120, 700)
+        self.minsize(1100, 620)
         self.configure(fg_color=T.BG_APP)
 
         self.registry = build_default_registry()
@@ -51,189 +129,256 @@ class App(ctk.CTk):
         self.project_path: str | None = None
         self.export_dir: str | None = None
         self.selected_id: str | None = None
-        self.zoom = 100
         self._pending_drop: str | None = None
         self._ghost = None
-        # resizable Design/Code split
-        self.DEFAULT_EDITOR_H = 220
-        self.MIN_EDITOR_H = 120
-        self.MIN_CANVAS_H = 220
-        self.editor_height = self.DEFAULT_EDITOR_H
-        self._split_y = 0
+        self._clipboard: list[dict] = []
+        self._hidden: set[str] = set()
+        self._preview_errors: list[str] = []
+        self._preview_job = None
+        self._saved_state = None
 
         self._build_layout()
         self._bind_shortcuts()
-        self.model.subscribe(self._on_model_changed)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-        self._on_model_changed()
+        self._load_model(self.model)
 
     # --- layout -----------------------------------------------------------
     def _build_layout(self):
-        self.grid_rowconfigure(1, weight=1)
-        self.grid_columnconfigure(0, weight=1)
-
+        """Full-height sidebars with the canvas above the editor between them."""
         callbacks = {
             "new": self.cmd_new, "open": self.cmd_open, "save": self.cmd_save,
             "import": self.cmd_import_py,
             "undo": self.cmd_undo, "redo": self.cmd_redo,
             "preview": self.cmd_preview, "stop": self.cmd_stop,
             "export": self.cmd_export_single, "export_project": self.cmd_export_project,
-            "theme": self.cmd_theme, "zoom_in": self.cmd_zoom_in, "zoom_out": self.cmd_zoom_out,
+            "theme": self.cmd_theme, "fit": self.cmd_zoom_fit,
+            "zoom_in": lambda: self.cmd_zoom(0.1), "zoom_out": lambda: self.cmd_zoom(-0.1),
         }
         self.toolbar = Toolbar(self, callbacks)
-        self.toolbar.grid(row=0, column=0, sticky="ew")
+        self.toolbar.pack(side="top", fill="x")
+        self.status = ctk.CTkLabel(self, text="Ready", anchor="w", height=22, text_color=T.TEXT_DIM,
+                                   font=(T.FONT_FAMILY, 11))
+        self.status.pack(side="bottom", fill="x", padx=T.PAD)
 
-        main = ctk.CTkFrame(self, fg_color="transparent")
-        main.grid(row=1, column=0, sticky="nsew", padx=T.PAD, pady=(T.PAD, 0))
-        main.grid_rowconfigure(0, weight=1)
-        main.grid_columnconfigure(1, weight=1)
-
-        self.library = WidgetLibrary(main, self.registry,
+        self.side_panes = _Panes(self, "horizontal", (205, -290))
+        self.side_panes.pack(side="top", fill="both", expand=True)
+        self.library = WidgetLibrary(self.side_panes, self.registry,
                                      on_begin_drag=self._on_palette_drag,
                                      on_add=self._library_add,
                                      on_save_component=self.save_selected_as_component)
-        self.library.grid(row=0, column=0, sticky="nsew", padx=(0, T.PAD))
+        self.main_panes = _Panes(self.side_panes, "vertical", (0.64,))
+        self.inspector = PropertiesPanel(self.side_panes, self)
+        self.side_panes.add_pane(self.library, 170, "never")
+        self.side_panes.add_pane(self.main_panes, 420)
+        self.side_panes.add_pane(self.inspector, 240, "never")
 
-        self.canvas_panel = DesignCanvas(main, self)
-        self.canvas_panel.grid(row=0, column=1, sticky="nsew")
+        self.canvas_panel = DesignCanvas(self.main_panes, self)
+        self.code_editor = CodeEditor(self.main_panes, self)
+        self.main_panes.add_pane(self.canvas_panel, 160)
+        self.main_panes.add_pane(self.code_editor, 110)
 
-        self.inspector = PropertiesPanel(main, self)
-        self.inspector.grid(row=0, column=2, sticky="nsew", padx=(T.PAD, 0))
+    def toggle_panel(self, name):
+        """Show/hide "library", "inspector", "editor" or "canvas"."""
+        self._hidden ^= {name}
+        if {"editor", "canvas"} <= self._hidden:        # never leave the centre empty
+            self._hidden.discard("canvas" if name == "editor" else "editor")
+        for key, (panes, widget) in {
+            "library": (self.side_panes, self.library), "inspector": (self.side_panes, self.inspector),
+            "canvas": (self.main_panes, self.canvas_panel), "editor": (self.main_panes, self.code_editor),
+        }.items():
+            panes.set_hidden(widget, key in self._hidden)
 
-        # draggable splitter between the design area and the code editor
-        self.splitter = ctk.CTkFrame(self, height=7, fg_color=T.BORDER, corner_radius=0)
-        self.splitter.grid(row=2, column=0, sticky="ew", padx=T.PAD)
-        grip = ctk.CTkLabel(self.splitter, text="⬌", text_color=T.TEXT_FAINT,
-                            font=(T.FONT_FAMILY, 8))
-        grip.place(relx=0.5, rely=0.5, anchor="center")
-        for w in (self.splitter, grip):
-            w.configure(cursor="sb_v_double_arrow")
-            w.bind("<Button-1>", self._splitter_press)
-            w.bind("<B1-Motion>", self._splitter_drag)
-            w.bind("<Double-Button-1>", lambda e: self._splitter_reset())
-            w.bind("<Enter>", lambda e: self.splitter.configure(fg_color=T.ACCENT))
-            w.bind("<Leave>", lambda e: self.splitter.configure(fg_color=T.BORDER))
+    def toggle_editor_maximized(self):
+        self.toggle_panel("canvas")
 
-        self.code_editor = CodeEditor(self, self)
-        self.code_editor.configure(height=self.editor_height)
-        self.code_editor.grid(row=3, column=0, sticky="nsew", padx=T.PAD, pady=(T.PAD_S, T.PAD_S))
-
-        self.status = ctk.CTkLabel(self, text="Ready", anchor="w",
-                                   text_color=T.TEXT_DIM, font=(T.FONT_FAMILY, 11))
-        self.status.grid(row=4, column=0, sticky="ew", padx=T.PAD, pady=(0, 6))
-
-        self.bind("<Configure>", self._on_window_configure, add="+")
-
-    # --- design/code splitter -------------------------------------------
-    def _splitter_press(self, event):
-        self._split_y = event.y_root
-
-    def _splitter_drag(self, event):
-        dy = event.y_root - self._split_y
-        self._split_y = event.y_root
-        self._set_editor_height(self.editor_height - dy)   # drag up -> taller editor
-
-    def _set_editor_height(self, h):
-        total = self.winfo_height()
-        if total <= 1:
-            self.editor_height = max(self.MIN_EDITOR_H, int(h))
-            self.code_editor.configure(height=self.editor_height)
-            return
-        toolbar_h = self.toolbar.winfo_height() or 52
-        max_h = max(self.MIN_EDITOR_H, total - toolbar_h - 7 - 34 - self.MIN_CANVAS_H)
-        self.editor_height = max(self.MIN_EDITOR_H, min(int(h), max_h))
-        self.code_editor.configure(height=self.editor_height)
-
-    def _splitter_reset(self):
-        self._set_editor_height(self.DEFAULT_EDITOR_H)
-        self.set_status("Panel split reset")
-
-    def _on_window_configure(self, event):
-        if event.widget is self:
-            # keep the editor within bounds as the window resizes (position preserved)
-            self._set_editor_height(self.editor_height)
-
-    def _panel(self, master, **kw):
-        opts = dict(fg_color=T.BG_PANEL, corner_radius=T.RADIUS,
-                    border_width=1, border_color=T.BORDER)
-        opts.update(kw)
-        return ctk.CTkFrame(master, **opts)
-
-    def _build_center_placeholder(self, master):
-        f = self._panel(master, fg_color=T.BG_CANVAS)
-        ctk.CTkLabel(f, text="Design canvas\n(enabled in the next build step)",
-                     text_color=T.TEXT_FAINT, font=(T.FONT_FAMILY, 14)).place(relx=0.5, rely=0.5, anchor="center")
-        return f
-
-    def _build_inspector_placeholder(self, master):
-        f = self._panel(master, width=280)
-        f.grid_propagate(False)
-        ctk.CTkLabel(f, text="  PROPERTIES", anchor="w", text_color=T.TEXT_DIM,
-                     font=(T.FONT_FAMILY, 11, "bold")).pack(fill="x", pady=(T.PAD, T.PAD_S), padx=T.PAD)
-        ctk.CTkLabel(f, text="Select a widget", text_color=T.TEXT_FAINT,
-                     font=(T.FONT_FAMILY, 12)).pack(pady=20)
-        return f
-
-    def _build_editor_placeholder(self, master):
-        f = self._panel(master, height=200)
-        f.grid_propagate(False)
-        ctk.CTkLabel(f, text="  CODE", anchor="w", text_color=T.TEXT_DIM,
-                     font=(T.FONT_FAMILY, 11, "bold")).pack(fill="x", pady=(T.PAD, T.PAD_S), padx=T.PAD)
-        return f
+    def toggle_fullscreen(self, on=None):
+        self.attributes("-fullscreen", not self.attributes("-fullscreen") if on is None else on)
 
     # --- model refresh ----------------------------------------------------
     def _on_model_changed(self):
         self.toolbar.set_undo_redo(self.history.can_undo(), self.history.can_redo())
-        if hasattr(self, "canvas_panel"):
-            self.canvas_panel.rebuild()
-        if hasattr(self, "code_editor"):
-            self.code_editor.refresh_generated()
+        self.canvas_panel.sync()
+        self.selected_id = self.canvas_panel.selected_id
+        self.code_editor.refresh_generated()
         self._refresh_inspector()
+        self.update_title()
+
+    def before_selection_change(self):
+        self.inspector.flush_pending()          # a half-typed value belongs to the old widget
 
     def on_canvas_select(self, node_id):
         self.selected_id = node_id
         self._refresh_inspector()
 
     def _refresh_inspector(self):
-        if not hasattr(self, "inspector"):
-            return
-        node = self.model.get(self.selected_id) if self.selected_id in self.model.nodes else None
-        self.inspector.show(node)
+        self.inspector.show(self.model.nodes.get(self.selected_id))
+
+    def on_zoom_changed(self, zoom, fit):
+        self.toolbar.set_zoom(round(zoom * 100), fit)
+
+    # --- unsaved changes --------------------------------------------------
+    def _state(self):
+        return json.dumps(project_serializer.to_dict(self.model), sort_keys=True)
+
+    def is_dirty(self) -> bool:
+        return self._state() != self._saved_state
+
+    def update_title(self):
+        name = os.path.basename(self.project_path) if self.project_path else "Untitled"
+        self.title(f"{'● ' if self.is_dirty() else ''}{name} — Visual CustomTkinter Studio")
+
+    def _confirm_discard(self) -> bool:
+        """True when it is safe to replace or close the current project."""
+        self.inspector.flush_pending()
+        if not self.is_dirty():
+            return True
+        answer = messagebox.askyesnocancel("Unsaved changes", "Save your changes first?", parent=self)
+        return False if answer is None else self.cmd_save() if answer else True
 
     # --- keyboard shortcuts ----------------------------------------------
+    def _typing(self) -> bool:
+        """True while a text field or the code editor has the keyboard."""
+        w = self.focus_get()
+        return w is not None and w.winfo_class() in ("Entry", "Text")
+
     def _bind_shortcuts(self):
-        self.bind("<Delete>", lambda e: self.delete_selected())
-        self.bind("<BackSpace>", lambda e: self.delete_selected())
-        self.bind("<Control-z>", lambda e: self.cmd_undo())
-        self.bind("<Control-y>", lambda e: self.cmd_redo())
-        self.bind("<Control-d>", lambda e: self.duplicate_selected())
-        self.bind("<Control-s>", lambda e: self.cmd_save())
-        self.bind("<Control-g>", lambda e: self.group_selected())
-        self.bind("<Control-G>", lambda e: self.ungroup_selected())      # Ctrl+Shift+G
-        self.bind("<Control-Shift-G>", lambda e: self.ungroup_selected())
-        self.bind("<Control-k>", lambda e: self.save_selected_as_component())
+        def design(fn):                         # must not fire while the user is typing
+            return lambda e: None if self._typing() else (fn(), "break")[1]
+
+        def always(fn):
+            return lambda e: (fn(), "break")[1]
+
+        nudge = self.canvas_panel.nudge
+        for seq, fn in {
+            "<Delete>": self.delete_selected, "<BackSpace>": self.delete_selected,
+            "<Control-z>": self.cmd_undo, "<Control-y>": self.cmd_redo, "<Control-Shift-Z>": self.cmd_redo,
+            "<Control-c>": self.copy_selected, "<Control-x>": self.cut_selected, "<Control-v>": self.paste,
+            "<Control-d>": self.duplicate_selected, "<Control-a>": self.select_all,
+            "<Control-g>": self.group_selected, "<Control-Shift-G>": self.ungroup_selected,
+            "<Control-k>": self.save_selected_as_component,
+            "<Control-equal>": lambda: self.cmd_zoom(0.1), "<Control-minus>": lambda: self.cmd_zoom(-0.1),
+            "<Left>": lambda: nudge(-10, 0), "<Right>": lambda: nudge(10, 0),
+            "<Up>": lambda: nudge(0, -10), "<Down>": lambda: nudge(0, 10),
+            "<Control-Left>": lambda: nudge(-1, 0), "<Control-Right>": lambda: nudge(1, 0),
+            "<Control-Up>": lambda: nudge(0, -1), "<Control-Down>": lambda: nudge(0, 1),
+            "<KeyPress-space>": lambda: self._set_space(True),
+        }.items():
+            self.bind(seq, design(fn))
+        for seq, fn in {
+            "<Control-s>": self.cmd_save, "<Control-Shift-S>": lambda: self.cmd_save(save_as=True),
+            "<Control-o>": self.cmd_open, "<Control-n>": self.cmd_new,
+            "<F5>": self.cmd_preview, "<Shift-F5>": self.cmd_stop,
+            "<Control-Key-0>": self.cmd_zoom_fit, "<Control-Key-1>": lambda: self.canvas_panel.set_zoom(1.0),
+            "<Control-b>": lambda: self.toggle_panel("library"),
+            "<Control-i>": lambda: self.toggle_panel("inspector"),
+            "<Control-j>": lambda: self.toggle_panel("editor"),
+            "<Control-m>": self.toggle_editor_maximized,
+            "<F11>": self.toggle_fullscreen,
+        }.items():
+            self.bind(seq, always(fn))
+        self.bind("<KeyRelease-space>", lambda e: self._set_space(False))
+        self.bind("<Escape>", lambda e: self._escape())
         self.bind_all("<B1-Motion>", self._global_motion, add="+")
         self.bind_all("<ButtonRelease-1>", self._global_release, add="+")
 
+    def _set_space(self, down):
+        if down != self.canvas_panel.space_down:
+            self.canvas_panel.space_down = down
+            self.canvas_panel.canvas.configure(cursor="fleur" if down else "")
+
+    def _escape(self):
+        if self.attributes("-fullscreen"):
+            self.toggle_fullscreen(False)
+        elif not self._typing():
+            self.canvas_panel.select(None)
+
+    def show_context_menu(self, x, y):
+        menu = tk.Menu(self, tearoff=0, bg=T.BG_ELEV, fg=T.TEXT, activebackground=T.ACCENT,
+                       activeforeground=T.TEXT, disabledforeground=T.TEXT_FAINT, bd=0)
+        some = "normal" if self.canvas_panel.selected_ids else "disabled"
+        many = "normal" if len(self.canvas_panel.selected_ids) > 1 else "disabled"
+        node = self.model.nodes.get(self.selected_id)
+        is_group = "normal" if node and node.type == "Frame" and node.children else "disabled"
+        paste = "normal" if self._clipboard else "disabled"
+        for label, key, fn, state in (
+                ("Cut", "Ctrl+X", self.cut_selected, some),
+                ("Copy", "Ctrl+C", self.copy_selected, some),
+                ("Paste", "Ctrl+V", self.paste, paste),
+                ("Duplicate", "Ctrl+D", self.duplicate_selected, some),
+                ("Delete", "Del", self.delete_selected, some),
+                ("Group", "Ctrl+G", self.group_selected, many),
+                ("Ungroup", "Ctrl+Shift+G", self.ungroup_selected, is_group),
+                ("Save as component…", "Ctrl+K", self.save_selected_as_component, some)):
+            menu.add_command(label=label, accelerator=key, command=fn, state=state)
+        menu.tk_popup(x, y)
+
+    def _selection(self) -> list[str]:
+        """Selected ids in stacking order, without children of selected parents."""
+        ids = set(grouping.prune_covered(self.model, list(self.canvas_panel.selected_ids)))
+        return [n for n in self._walk(self.model.root_id) if n in ids]
+
+    def _walk(self, node_id):
+        for child in self.model.children_of(node_id):
+            yield child.id
+            yield from self._walk(child.id)
+
     def delete_selected(self):
-        ids = [i for i in getattr(self.canvas_panel, "selected_ids", set())
-               if i in self.model.nodes and i != self.model.root_id]
-        if not ids and self.selected_id and self.selected_id in self.model.nodes:
-            ids = [self.selected_id]
-        # drop any node whose ancestor is also selected — removing the ancestor
-        # already removes the whole subtree (else RemoveCommand hits a KeyError)
-        ids = grouping.prune_covered(self.model, ids)
-        ids = [i for i in ids if i != self.model.root_id]
-        if not ids:
+        ids = self._selection()
+        if ids:
+            self.history.do(CompositeCommand([RemoveCommand(self.model, i) for i in ids]))
+            self.set_status(f"Deleted {len(ids)} widget(s)")
+
+    def select_all(self):
+        self.canvas_panel.select_many(self.model.get(self.model.root_id).children)
+
+    def copy_selected(self):
+        ids = self._selection()
+        if ids:
+            # deep copy: later edits must not change what was copied
+            self._clipboard = copy.deepcopy([component_store.capture(self.model, i) for i in ids])
+            self.set_status(f"Copied {len(ids)} widget(s)")
+
+    def cut_selected(self):
+        self.copy_selected()
+        self.delete_selected()
+
+    def paste(self):
+        parent = self.model.root_id
+        node = self.model.nodes.get(self.selected_id)
+        if node:                                # into a selected container, else beside the selection
+            copied = {t["root"] for t in self._clipboard}
+            inside = self.model.is_container(node.id) and node.id not in copied
+            parent = node.id if inside else node.parent_id
+        self._insert(self._clipboard, parent)
+
+    def duplicate_selected(self):
+        ids = self._selection()
+        if ids:
+            self._insert([component_store.capture(self.model, i) for i in ids], self.model.get(ids[0]).parent_id)
+
+    def _insert(self, templates, parent_id):
+        """Add copies of captured subtrees, children included, as one undo step."""
+        if not templates:
             return
-        cmds = [RemoveCommand(self.model, i) for i in ids]
-        self.history.do(cmds[0] if len(cmds) == 1 else CompositeCommand(cmds))
-        self.selected_id = None
-        self.canvas_panel.selected_ids = set()
-        self.set_status(f"Deleted {len(ids)} widget(s)")
+        names, commands, roots = self._name_factory(), [], []
+        tab = None
+        if self.model.get(parent_id).type == "Tabview":
+            tab = self.canvas_panel._widgets[parent_id].get()
+        for template in templates:
+            nodes, root_id = component_store.instantiate(copy.deepcopy(template), parent_id, names)
+            g = nodes[0].geometry
+            g["x"], g["y"] = g.get("x", 0) + 20, g.get("y", 0) + 20
+            g.pop("slot", None)
+            if tab:
+                g["slot"] = tab
+            commands.append(AddSubtreeCommand(self.model, nodes, parent_id))
+            roots.append(root_id)
+        self.history.do(CompositeCommand(commands))
+        self.canvas_panel.select_many(roots)
+        self.set_status(f"Added {len(roots)} cop{'y' if len(roots) == 1 else 'ies'}")
 
     def group_selected(self):
-        ids = list(getattr(self.canvas_panel, "selected_ids", set()))
+        ids = self._selection()
         cmd, frame = grouping.group_command(self.model, ids, self._unique_name)
         if cmd is None:
             self.set_status("Select 2+ top-level widgets to group")
@@ -268,50 +413,50 @@ class App(ctk.CTk):
             self.library.refresh_components()
         self.set_status(f"Saved component '{name}'")
 
-    def add_component(self, name, x=60, y=60, parent_id=None):
+    def add_component(self, name, x=60, y=60, parent_id=None, slot=None):
         try:
             template = component_store.load_component(name)
         except Exception as e:
             self.set_status(f"Could not load component: {e}", error=True)
             return None
         parent_id = parent_id or self.model.root_id
-        nodes, root_id = component_store.instantiate(template, parent_id, name_factory=self._unique_name)
-        nodes[0].geometry["x"] = snap(x)
-        nodes[0].geometry["y"] = snap(y)
+        nodes, root_id = component_store.instantiate(template, parent_id, name_factory=self._name_factory())
+        g = nodes[0].geometry
+        g["x"], g["y"] = snap(x), snap(y)
+        g.pop("slot", None)
+        if slot:
+            g["slot"] = slot
         self.history.do(AddSubtreeCommand(self.model, nodes, parent_id))
         self.canvas_panel.select(root_id)
         self.set_status(f"Added component '{name}'")
         return root_id
-
-    def duplicate_selected(self):
-        sel = self.selected_id
-        if not sel or sel == self.model.root_id or sel not in self.model.nodes:
-            return
-        src = self.model.get(sel)
-        geo = dict(src.geometry)
-        geo["x"] = geo.get("x", 0) + 12
-        geo["y"] = geo.get("y", 0) + 12
-        node = new_node(src.type, self._unique_name(src.type), src.parent_id,
-                        props=dict(src.props), geometry=geo)
-        self.history.do(AddCommand(self.model, node, src.parent_id))
-        self.canvas_panel.select(node.id)
-        self.set_status("Duplicated widget")
 
     def set_status(self, text: str, error: bool = False):
         self.status.configure(text=text, text_color=T.DANGER if error else T.TEXT_DIM)
 
     # --- widget creation --------------------------------------------------
     def _unique_name(self, type_key: str) -> str:
-        base = type_key.lower()
-        existing = {n.name for n in self.model.nodes.values()}
-        i = 1
-        name = f"{base}_{i}"
-        while name in existing:
-            i += 1
-            name = f"{base}_{i}"
-        return name
+        return self._name_factory()(type_key)
 
-    def add_widget(self, type_key, x=40, y=40, parent_id=None):
+    def _name_factory(self):
+        """Like ``_unique_name``, but also unique among names not added yet."""
+        used = {n.name for n in self.model.nodes.values()}
+
+        def make(type_key):
+            i = 1
+            while f"{type_key.lower()}_{i}" in used:
+                i += 1
+            used.add(f"{type_key.lower()}_{i}")
+            return f"{type_key.lower()}_{i}"
+        return make
+
+    def add_widget(self, type_key, x=None, y=None, parent_id=None):
+        """Add at a position, or (from the library) on the next free diagonal spot."""
+        if x is None:
+            taken = {(n.geometry["x"], n.geometry["y"]) for n in self.model.nodes.values()}
+            x = y = 40
+            while (x, y) in taken:
+                x, y = x + 20, y + 20
         spec = self.registry.get_spec(type_key)
         w, h = spec["default_size"]
         node = new_node(
@@ -320,6 +465,7 @@ class App(ctk.CTk):
             geometry={"manager": "place", "x": int(x), "y": int(y), "width": w, "height": h},
         )
         self.history.do(AddCommand(self.model, node, node.parent_id))
+        self.canvas_panel.select(node.id)
         self.set_status(f"Added {type_key}")
         return node
 
@@ -380,43 +526,62 @@ class App(ctk.CTk):
 
     # --- toolbar commands -------------------------------------------------
     def cmd_new(self):
-        if not messagebox.askokcancel("New project", "Discard the current design?"):
-            return
-        self._load_model(ProjectModel())
-        self.project_path = None
-        self.set_status("New project")
+        if self._confirm_discard():
+            self._load_model(ProjectModel())
+            self.set_status("New project")
 
-    def _load_model(self, model: ProjectModel):
+    def _load_model(self, model: ProjectModel, path=None, saved=True):
+        self.canvas_panel.select(None)
         self.model = model
-        self.history = HistoryManager(self.model)
-        self.selected_id = None
-        self.model.subscribe(self._on_model_changed)
+        self.history = HistoryManager(model)
+        self.project_path = path
+        self._saved_state = self._state() if saved else None
+        mode = model.settings.get("appearance", "dark")
+        ctk.set_appearance_mode(mode)
+        self.toolbar.theme_menu.set(mode.capitalize())
+        model.subscribe(self._on_model_changed)
+        self.code_editor.load_project()
+        self.canvas_panel.fit(render=False)     # pick the zoom first, so it renders once
         self._on_model_changed()
 
     def cmd_open(self):
+        if not self._confirm_discard():
+            return
         path = filedialog.askopenfilename(filetypes=[("VCTS project", "*.vcts.json"), ("All", "*.*")])
         if not path:
             return
         try:
             model = project_serializer.load(path)
-        except project_serializer.ProjectLoadError as e:
+            unknown = {n.type for n in model.nodes.values() if n.type != "Window" and not self.registry.has(n.type)}
+            if unknown:
+                raise project_serializer.ProjectLoadError(f"Unknown widget types: {', '.join(sorted(unknown))}")
+        except (project_serializer.ProjectLoadError, OSError, UnicodeDecodeError) as e:
             messagebox.showerror("Open failed", str(e))
             self.set_status(f"Open failed: {e}", error=True)
             return
-        self._load_model(model)
-        self.project_path = path
+        self._load_model(model, path)
         self.set_status(f"Opened {os.path.basename(path)}")
 
-    def cmd_save(self):
-        path = self.project_path or filedialog.asksaveasfilename(
+    def cmd_save(self, save_as=False) -> bool:
+        self.inspector.flush_pending()
+        path = None if save_as else self.project_path
+        path = path or filedialog.asksaveasfilename(
             defaultextension=".vcts.json", filetypes=[("VCTS project", "*.vcts.json")])
         if not path:
-            return
-        project_serializer.save(self.model, path)
-        self.project_path = path
+            return False
+        try:
+            project_serializer.save(self.model, path)
+        except OSError as e:
+            messagebox.showerror("Save failed", str(e))
+            return False
+        self.project_path, self._saved_state = path, self._state()
+        self.update_title()
         self.set_status(f"Saved {os.path.basename(path)}")
+        return True
 
     def cmd_import_py(self):
+        if not self._confirm_discard():
+            return
         path = filedialog.askopenfilename(filetypes=[("Python", "*.py"), ("All", "*.*")])
         if not path:
             return
@@ -430,95 +595,131 @@ class App(ctk.CTk):
         except Exception as e:
             messagebox.showerror("Import failed", str(e))
             return
-        self._load_model(model)
-        self.project_path = None
+        self._load_model(model, saved=False)
         messagebox.showinfo("Import report", "\n".join(report))
         self.set_status(report[0])
 
     def cmd_undo(self):
         self.history.undo()
-        self._on_model_changed()
         self.set_status("Undo")
 
     def cmd_redo(self):
         self.history.redo()
-        self._on_model_changed()
         self.set_status("Redo")
 
-    def _ensure_export_dir(self) -> str:
+    # --- preview ----------------------------------------------------------
+    def cmd_preview(self):
+        self.inspector.flush_pending()
         if not self.export_dir:
             self.export_dir = tempfile.mkdtemp(prefix="vcts_preview_")
-        return self.export_dir
-
-    def cmd_preview(self):
-        d = self._ensure_export_dir()
-        # preview dir is throwaway: model.custom_code is canonical, so always
-        # regenerate app.py (never freeze a stale copy with old handlers)
-        code_generator.export_project(self.model, self.registry, d, overwrite_app=True)
-        self.preview.start(d)
-        self._preview_err_nav = False
+        # throwaway folder: the model's custom code is canonical, so rewrite app.py
+        code_generator.export_project(self.model, self.registry, self.export_dir, overwrite_app=True)
+        self._preview_errors = []
+        self.code_editor.clear_output(code_generator.generate_app_with_map(self.model)[1])
+        self.code_editor.append_output([("note", "Preview started\n")])
+        self.preview.start(self.export_dir)
         self.set_status("Preview running…")
-        self.after(400, self._poll_preview_errors)
+        if self._preview_job:
+            self.after_cancel(self._preview_job)
+        self._preview_job = self.after(150, self._poll_preview)
 
-    def _poll_preview_errors(self):
-        from visual_customtkinter_studio.core.preview_engine import summarize_error
-        err = self.preview.poll_errors()
-        if err:
-            # show the failing line + exception; don't jump the Custom Code view
-            # (the line number indexes the generated app.py, not the user fragment)
-            self.set_status("Preview error — " + summarize_error(err)[:140], error=True)
-        if self.preview.is_running():
-            self.after(500, self._poll_preview_errors)
+    def _poll_preview(self):
+        self._preview_job = None
+        done = self.preview.is_drained()        # checked first, so nothing printed last is missed
+        chunks = self.preview.poll_output()
+        errors = [text for kind, text in chunks if kind == "err"]
+        if chunks:
+            self.code_editor.append_output(chunks)
+        if errors:
+            if not self._preview_errors:        # bring the first error into view
+                self.code_editor._set_mode("output")
+                if "editor" in self._hidden:
+                    self.toggle_panel("editor")
+            self._preview_errors += errors
+            self.set_status("Preview error — " + self._preview_errors[-1].strip()[:140], error=True)
+        if not done:
+            self._preview_job = self.after(150, self._poll_preview)
+            return
+        self.code_editor.append_output([("note", "Preview ended\n")])
+        if not self._preview_errors:
+            self.set_status("Preview ended")
 
     def cmd_stop(self):
         self.preview.stop()
         self.set_status("Preview stopped")
 
+    # --- export -----------------------------------------------------------
     def cmd_export_project(self):
+        self.inspector.flush_pending()
         d = filedialog.askdirectory(title="Export project to folder")
         if not d:
             return
         app_path = os.path.join(d, "app.py")
-        existing = open(app_path, encoding="utf-8").read() if os.path.exists(app_path) else None
-        code_generator.export_project(self.model, self.registry, d, existing_app=existing)
-        self.set_status(f"Exported project to {d}")
+        try:
+            existing = self._read(app_path)
+            code_generator.export_project(self.model, self.registry, d, existing_app=existing)
+        except OSError as e:
+            messagebox.showerror("Export failed", str(e))
+            return
+        if existing:
+            self._report_kept_file(app_path, existing)
+        self.set_status(f"Exported to {d}" + (" (your existing app.py was kept)" if existing else ""))
 
     def cmd_export_single(self):
+        self.inspector.flush_pending()
         path = filedialog.asksaveasfilename(defaultextension=".py", filetypes=[("Python", "*.py")])
         if not path:
             return
-        existing = open(path, encoding="utf-8").read() if os.path.exists(path) else None
         try:
+            existing = self._read(path)
             src = code_generator.generate_single_file(self.model, self.registry, existing)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(src)
         except code_generator.GeneratedRegionError as e:
             messagebox.showerror("Export aborted — your code was NOT overwritten", str(e))
             self.set_status("Export aborted: generated-region markers missing", error=True)
             return
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(src)
+        except OSError as e:
+            messagebox.showerror("Export failed", str(e))
+            return
+        if existing:
+            self._report_kept_file(path, existing)
         self.set_status(f"Exported {os.path.basename(path)}")
 
+    @staticmethod
+    def _read(path):
+        if not os.path.exists(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def _report_kept_file(self, path, existing):
+        """Re-exporting keeps the user's file, so new handlers must be added by hand."""
+        missing = code_generator.missing_handlers(self.model, existing)
+        if missing:
+            messagebox.showwarning(
+                "Add these methods", f"Your code in {os.path.basename(path)} was kept, but the design now uses "
+                "handlers it does not have. The app will not start until you add them:\n\n"
+                + "\n".join(f"def {n}(self):" for n in missing))
+
+    # --- view -------------------------------------------------------------
     def cmd_theme(self, value: str):
+        """The designed app's appearance (the studio itself is always dark)."""
         ctk.set_appearance_mode(value.lower())
+        self.toolbar.theme_menu.set(value)
         self.model.set_settings(appearance=value.lower())
-        self.set_status(f"Theme: {value}")
+        self.set_status(f"App theme: {value}")
 
-    def cmd_zoom_in(self):
-        self.zoom = min(300, self.zoom + 10)
-        self.toolbar.set_zoom(self.zoom)
-        self._apply_zoom()
+    def cmd_zoom(self, step):
+        self.canvas_panel.set_zoom(round(self.canvas_panel.zoom * 10 + step * 10) / 10)
 
-    def cmd_zoom_out(self):
-        self.zoom = max(30, self.zoom - 10)
-        self.toolbar.set_zoom(self.zoom)
-        self._apply_zoom()
-
-    def _apply_zoom(self):
-        if hasattr(self, "canvas_panel"):
-            self.canvas_panel.set_scale(self.zoom / 100.0)
+    def cmd_zoom_fit(self):
+        self.canvas_panel.fit()
 
     def _on_close(self):
-        try:
-            self.preview.stop()
-        finally:
-            self.destroy()
+        if not self._confirm_discard():
+            return
+        self.preview.stop()
+        if self.export_dir:
+            shutil.rmtree(self.export_dir, ignore_errors=True)
+        self.destroy()

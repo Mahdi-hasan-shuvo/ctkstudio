@@ -149,7 +149,14 @@ refresh on every change. The canvas embeds real CTk widgets in a `tk.Canvas`
 | `Ctrl+K` | save selection as a custom component |
 | middle-mouse drag | pan the canvas |
 | shift-click / drag on empty canvas | multi-select |
-| drag the divider (design ↔ code) | resize the panels; double-click to reset |
+| drag any divider | resize the panels; double-click to reset |
+| `Ctrl+M` / `Ctrl+J` | maximize / hide the code editor |
+| `Ctrl+B` / `Ctrl+I` | hide the widget library / properties |
+| `F11` | fullscreen (`Esc` leaves) |
+| `Ctrl+0` / `Ctrl+1` / `Ctrl+wheel` | fit / 100% / zoom at the pointer |
+| space-drag or wheel | pan the canvas |
+| arrows / `Ctrl`+arrows | nudge 10px / 1px |
+| hold `Alt` while dragging | no snapping |
 | `Ctrl+F` | focus the code-editor Find bar |
 | double-click a palette item | add it to the canvas |
 | drag a palette item | drop it where you release |

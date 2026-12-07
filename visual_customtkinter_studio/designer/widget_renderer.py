@@ -1,98 +1,66 @@
-"""Render a WidgetNode as a real, live CustomTkinter widget.
+"""Render a WidgetNode on the design canvas by running its generated code.
 
-The design canvas shows actual ``CTk*`` widgets (true WYSIWYG), so these are
-constructed from the node's properties exactly as the exported code will be —
-minus ``command`` (canvas widgets must not fire user handlers). Construction is
-guarded: an invalid property value falls back to a safe subset so a bad color
-never blanks the canvas.
+The canvas executes exactly the lines an export would contain, so a widget can
+never look different in the designer, the preview and the exported app. Only
+``command`` is left out (canvas widgets must not fire user handlers), and the
+FileUpload preview skips OS drag-and-drop.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from types import SimpleNamespace
+
 import customtkinter as ctk
+from customtkinter.windows.widgets.scaling import ScalingTracker
 
-CLASSES = {
-    "Frame": ctk.CTkFrame,
-    "Label": ctk.CTkLabel,
-    "Button": ctk.CTkButton,
-    "Entry": ctk.CTkEntry,
-    "Textbox": ctk.CTkTextbox,
-    "Checkbox": ctk.CTkCheckBox,
-    "RadioButton": ctk.CTkRadioButton,
-    "Switch": ctk.CTkSwitch,
-    "Slider": ctk.CTkSlider,
-    "ProgressBar": ctk.CTkProgressBar,
-    # V2 simple input widgets
-    "ComboBox": ctk.CTkComboBox,
-    "Search": ctk.CTkEntry,
-    "Password": ctk.CTkEntry,
-    "NumberInput": ctk.CTkEntry,
-    "DateInput": ctk.CTkEntry,
-    # V2 containers
-    "ScrollableFrame": ctk.CTkScrollableFrame,
-    "Tabview": ctk.CTkTabview,
-}
+from visual_customtkinter_studio.core.code_generator import node_lines
+from visual_customtkinter_studio.core.widget_node import WidgetNode
+from visual_customtkinter_studio.widgets import fileupload
 
-_SKIP = {"command", "font_family", "font_size", "font_weight", "tabs"}
-_INT_KEYS = {"from_", "to", "number_of_steps", "border_width", "corner_radius"}
-_SAFE_SUBSET = {"text", "placeholder_text"}
+_components: dict = {}
 
 
-def live_kwargs(node) -> dict:
-    """Build real (non-string) constructor kwargs for a live widget."""
-    props = node.props
-    kw: dict = {}
+def _component_namespace() -> dict:
+    if not _components:
+        _components["ctk"] = ctk
+        exec(compile(fileupload.COMPONENT_SOURCE, "<FileUpload component>", "exec"), _components)
+    return _components
 
-    fam, size, weight = props.get("font_family"), props.get("font_size"), props.get("font_weight")
-    if fam or size or weight:
-        try:
-            kw["font"] = ctk.CTkFont(
-                family=fam or "Segoe UI",
-                size=int(size) if size else 13,
-                weight=weight if weight in ("normal", "bold") else "normal",
-            )
-        except Exception:
-            pass
 
-    for k, v in props.items():
-        if k in _SKIP or v is None or v == "":
-            continue
-        if k in _INT_KEYS:
-            try:
-                v = int(v)
-            except (TypeError, ValueError):
-                continue
-        if k == "values" and isinstance(v, str):
-            v = [s.strip() for s in v.split(",") if s.strip()]
-        kw[k] = v
-    return kw
+@contextmanager
+def zoomed(factor: float):
+    """Widgets created inside the block are drawn at ``factor`` (fonts included)."""
+    previous = ScalingTracker.widget_scaling
+    ScalingTracker.widget_scaling = factor
+    try:
+        yield
+    finally:
+        ScalingTracker.widget_scaling = previous
+
+
+def outer(widget):
+    """The outermost Tk widget (CTkScrollableFrame hides its real frame)."""
+    return getattr(widget, "_parent_frame", widget)
 
 
 def render(node, parent, registry):
-    """Construct the live widget for ``node`` under ``parent``."""
-    from visual_customtkinter_studio.widgets import composite
-    if composite.is_composite(node.type):
-        try:
-            return composite.render(node, parent, registry)
-        except Exception:
-            return ctk.CTkFrame(parent)
-
-    cls = CLASSES.get(node.type, ctk.CTkFrame)
-    kw = live_kwargs(node)
+    """Create and place the live widget for ``node``. Returns (widget, error)."""
+    before = set(parent.children)
     try:
-        widget = cls(parent, **kw)
-    except Exception:
-        safe = {k: v for k, v in kw.items() if k in _SAFE_SUBSET}
-        try:
-            widget = cls(parent, **safe)
-        except Exception:
-            widget = cls(parent)
+        return _run(node, parent, registry, node.props), None
+    except Exception as exc:
+        # an invalid value: show the widget with its defaults and report why
+        for name in set(parent.children) - before:
+            parent.children[name].destroy()
+        return _run(node, parent, registry, registry.get_spec(node.type)["defaults"]), exc
 
-    # give value widgets a sensible initial value so they read as "real"
-    try:
-        if node.type == "ProgressBar":
-            widget.set(0.5)
-        elif node.type == "Slider":
-            widget.set(int(node.props.get("from_", 0)))
-    except Exception:
-        pass
-    return widget
+
+def _run(node, parent, registry, props):
+    props = {k: v for k, v in props.items() if k != "command"}
+    if node.type == "FileUpload":
+        props["allow_dnd"] = False
+    clone = WidgetNode(node.id, node.type, node.name, node.parent_id, props, node.geometry, [])
+    app = SimpleNamespace()
+    ns = dict(_component_namespace(), app=app, _parent=parent)
+    exec("\n".join(node_lines(clone, "widget", "_parent", "", registry)), ns)
+    return app.widget

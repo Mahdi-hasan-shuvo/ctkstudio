@@ -2,13 +2,10 @@
 
 These widgets are not a single CTk constructor call — they are built from props
 (a file picker = entry + Browse button + a generated browse handler; a table =
-a label grid; a navigation sidebar = a column of buttons). Both the live canvas
-rendering and the exported code are produced here, so the rest of the codebase
-only has to ask "is this composite?" and delegate.
+a label grid; a navigation sidebar = a column of buttons). Only code is produced
+here: exports write it to disk and the design canvas executes the same lines.
 """
 from __future__ import annotations
-
-import customtkinter as ctk
 
 COMPOSITE_TYPES = {"FilePicker", "FolderPicker", "Table", "Navigation", "FileUpload"}
 
@@ -62,50 +59,10 @@ def _nav_items(node):
     return [i.strip() for i in str(node.props.get("items", "Home, Profile, Settings")).split(",") if i.strip()]
 
 
-# --------------------------------------------------------------------------
-# live rendering (design canvas)
-# --------------------------------------------------------------------------
-def render(node, parent, registry):
-    t = node.type
-    if t == "FileUpload":
-        from visual_customtkinter_studio.widgets import fileupload
-        return fileupload.render_preview(node, parent)
-    if t in ("FilePicker", "FolderPicker"):
-        return _render_picker(node, parent)
-    if t == "Table":
-        return _render_table(node, parent)
-    if t == "Navigation":
-        return _render_nav(node, parent)
-    return ctk.CTkFrame(parent)
-
-
-def _render_picker(node, parent):
-    frame = ctk.CTkFrame(parent, fg_color="transparent")
-    entry = ctk.CTkEntry(frame, placeholder_text=node.props.get("placeholder_text", ""))
-    entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
-    ctk.CTkButton(frame, text=node.props.get("button_text", "Browse"), width=80).pack(side="right")
-    return frame
-
-
-def _render_table(node, parent):
-    frame = ctk.CTkFrame(parent)
-    cols, rows = _sample_table(node)
-    for c, title in enumerate(cols):
-        frame.grid_columnconfigure(c, weight=1)
-        ctk.CTkLabel(frame, text=title, font=ctk.CTkFont(weight="bold")).grid(row=0, column=c, padx=8, pady=4, sticky="w")
-    for r, row in enumerate(rows, start=1):
-        for c, val in enumerate(row):
-            ctk.CTkLabel(frame, text=val).grid(row=r, column=c, padx=8, pady=2, sticky="w")
-    return frame
-
-
-def _render_nav(node, parent):
-    frame = ctk.CTkFrame(parent)
-    ctk.CTkLabel(frame, text=node.props.get("title", "Menu"),
-                 font=ctk.CTkFont(size=15, weight="bold")).pack(pady=(12, 8), padx=10)
-    for item in _nav_items(node):
-        ctk.CTkButton(frame, text=item).pack(fill="x", padx=10, pady=4)
-    return frame
+def _frame_style(node) -> str:
+    """Frame styling props as extra constructor kwargs."""
+    keys = ("fg_color", "corner_radius", "border_width", "border_color")
+    return "".join(f", {k}={node.props[k]!r}" for k in keys if node.props.get(k) not in (None, ""))
 
 
 # --------------------------------------------------------------------------
@@ -126,13 +83,14 @@ def generate(node, ident, parent_ref, indent, registry):
         return _gen_picker(node, ident, parent_ref, indent, w, h, x, y)
 
     if t == "Table":
-        lines.append(f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h})")
+        lines.append(f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h}{_frame_style(node)})")
         lines.append(f"{indent}app.{ident}.grid_propagate(False)")   # keep intended size
         lines.append(f"{indent}app.{ident}.place(x={x}, y={y})")
         cols, rows = _sample_table(node)
         lines.append(f"{indent}_cols = {cols!r}")
         lines.append(f"{indent}_rows = {rows!r}")
         lines.append(f"{indent}for _c, _t in enumerate(_cols):")
+        lines.append(f"{indent}    app.{ident}.grid_columnconfigure(_c, weight=1)")
         lines.append(f"{indent}    ctk.CTkLabel(app.{ident}, text=_t, font=ctk.CTkFont(weight='bold')).grid(row=0, column=_c, padx=8, pady=4, sticky='w')")
         lines.append(f"{indent}for _r, _row in enumerate(_rows, start=1):")
         lines.append(f"{indent}    for _c, _v in enumerate(_row):")
@@ -140,7 +98,7 @@ def generate(node, ident, parent_ref, indent, registry):
         return lines
 
     if t == "Navigation":
-        lines.append(f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h})")
+        lines.append(f"{indent}app.{ident} = ctk.CTkFrame({parent_ref}, width={w}, height={h}{_frame_style(node)})")
         lines.append(f"{indent}app.{ident}.pack_propagate(False)")   # keep intended size
         lines.append(f"{indent}app.{ident}.place(x={x}, y={y})")
         title = node.props.get("title", "Menu")
