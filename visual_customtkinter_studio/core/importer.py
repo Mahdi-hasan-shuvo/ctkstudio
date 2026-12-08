@@ -22,6 +22,7 @@ CTK_TO_TYPE = {
     "CTkEntry": "Entry", "CTkTextbox": "Textbox", "CTkCheckBox": "Checkbox",
     "CTkRadioButton": "RadioButton", "CTkSwitch": "Switch", "CTkSlider": "Slider",
     "CTkProgressBar": "ProgressBar", "CTkComboBox": "ComboBox",
+    "CTkOptionMenu": "OptionMenu", "CTkSegmentedButton": "SegmentedButton",
     "CTkScrollableFrame": "ScrollableFrame", "CTkTabview": "Tabview",
 }
 _OWNERS = {"self", "app"}

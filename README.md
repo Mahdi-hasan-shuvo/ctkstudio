@@ -87,7 +87,7 @@ Open [`examples/word_counter.vcts.json`](examples/word_counter.vcts.json) to see
 | **Preview** | Runs your app in a separate process; click a traceback line to jump to your code |
 | **Export** | A two-file project or a single `.py`. Re-exporting keeps the code you wrote |
 | **Reuse** | Save any widget group as a component and use it in other projects |
-| **Import** | Rebuilds a design from existing CustomTkinter code. The file is parsed, never executed, and anything skipped is listed |
+| **Import** | Rebuilds a design from existing CustomTkinter code. The file is parsed, never executed, and anything that stays code is listed |
 
 ## Documentation
 
@@ -100,9 +100,9 @@ Open [`examples/word_counter.vcts.json`](examples/word_counter.vcts.json) to see
 
 Worth knowing before you start:
 
-- Widgets are positioned with fixed coordinates, so exported layouts do not stretch when the window is resized.
-- Import covers straightforward code: widgets assigned to `self.name` with literal values. Widgets made in loops are
-  skipped and reported.
+- Widgets you place in the designer have fixed coordinates, so exported layouts do not stretch when the window is resized.
+- Imported and pasted widgets need plain values to appear on the canvas. Others, such as widgets made from a file's
+  contents, stay in your code, still run, and are listed.
 - There is no autosave. You are asked before unsaved work is discarded.
 - Developed and tested on Windows 11. macOS and Linux are untested; reports are welcome.
 

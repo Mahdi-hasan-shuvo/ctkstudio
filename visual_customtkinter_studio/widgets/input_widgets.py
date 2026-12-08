@@ -24,6 +24,21 @@ def register_all(reg):
         category="Input",
     )
 
+    for kind, cls, width, extra in (("OptionMenu", "CTkOptionMenu", 160, {}),
+                                    ("SegmentedButton", "CTkSegmentedButton", 220, {"dynamic_resizing": False})):
+        reg.register(
+            kind, cls, (width, 32),
+            defaults={"values": "Option 1, Option 2, Option 3", **extra},
+            prop_schema=[
+                prop_field("values", "Items (comma-sep)", "text", widget_specific=True),
+                prop_field("command", "Command", "text", widget_specific=True),
+                *_appearance(include_border=False),
+                *_font(),
+                *_state(),
+            ],
+            category="Input",
+        )
+
     # Search input ----------------------------------------------------------
     reg.register(
         "Search", "CTkEntry", (200, 32),

@@ -14,6 +14,7 @@ from tkinter import colorchooser
 import customtkinter as ctk
 
 from visual_customtkinter_studio import theme as T
+from visual_customtkinter_studio.designer.canvas import _GeoEdit
 
 _WINDOW = "Window"
 _GEO = {"x": "X", "y": "Y", "width": "Width", "height": "Height"}
@@ -83,6 +84,11 @@ class PropertiesPanel(ctk.CTkFrame):
             return self.app.model.settings.get(key, "")
         if where == "name":
             return self._node.name
+        if where == "geo":                      # what is on screen, if the layout decides it
+            canvas, node = self.app.canvas_panel, self._node
+            by_layout = canvas.is_managed(node) if key in "xy" else canvas.is_stretched(node) or not node.geometry[key]
+            if by_layout and node.id in canvas._widgets:
+                return canvas.absolute_geometry(node)[key]
         return (self._node.geometry if where == "geo" else self._node.props).get(key, "")
 
     def _commit(self, field, new):
@@ -91,6 +97,14 @@ class PropertiesPanel(ctk.CTkFrame):
             return
         model, where, key = self.app.model, field["where"], field["key"]
         nid = self._node.id if self._node else None
+        canvas = self.app.canvas_panel
+        if where == "geo":
+            node = self._node
+            by_layout = canvas.is_managed(node) if key in "xy" else canvas.is_stretched(node)
+            # pack/grid would ignore the number: keep the widget where it is and apply it there
+            geometry = canvas.absolute_geometry(node) if by_layout else node.geometry
+            self.app.history.do(_GeoEdit(model, nid, node.geometry, {**geometry, key: new}))
+            return
 
         def setter(v):
             if where == "settings":
@@ -99,8 +113,6 @@ class PropertiesPanel(ctk.CTkFrame):
             node = model.get(nid)
             if where == "name":
                 node.name = v
-            elif where == "geo":
-                node.geometry[key] = v
             elif v == "":
                 node.props.pop(key, None)       # empty means "use the CTk default"
             else:
@@ -216,7 +228,7 @@ class PropertiesPanel(ctk.CTkFrame):
         e.pack(side="left", fill="x", expand=True)
 
         def set_value(v):
-            field["shown"] = text = "" if v is None else str(v)
+            field["shown"] = text = "" if v is None else " / ".join(v) if isinstance(v, (list, tuple)) else str(v)
             if e.get() != text:
                 e.delete(0, "end")
                 e.insert(0, text)

@@ -20,6 +20,7 @@ import ast
 import keyword
 import os
 import re
+import symtable
 import tkinter
 
 GENERATED_BEGIN = "# region: generated"
@@ -30,6 +31,14 @@ _META_PROPS = {"font_family", "font_size", "font_weight", "command", "tabs"}
 
 # saved by older versions of the inspector, but CTk rejects them
 _UNSUPPORTED = {("Label", "border_width"), ("Label", "border_color"), ("ProgressBar", "state")}
+
+
+# what a node's geometry["options"] may pass on to its layout call
+LAYOUT_OPTIONS = {
+    "pack": {"side", "fill", "expand", "anchor", "padx", "pady", "ipadx", "ipady"},
+    "grid": {"sticky", "rowspan", "columnspan", "padx", "pady", "ipadx", "ipady"},
+    "place": {"relx", "rely", "relwidth", "relheight", "anchor"},
+}
 
 
 class GeneratedRegionError(Exception):
@@ -74,6 +83,8 @@ def _format_value(value):
         return "True" if value else "False"
     if isinstance(value, (int, float)):
         return repr(value)
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return repr(tuple(map(str, value)))     # a (light mode, dark mode) colour
     return repr(str(value))
 
 
@@ -99,7 +110,7 @@ def _kwargs_for(node) -> list[str]:
     for key, value in props.items():
         if key in _META_PROPS:
             continue
-        if value is None or value == "":
+        if value is None or value == "" and key != "text":      # no text is not the same as the default text
             continue
         if (node.type, key) in _UNSUPPORTED or not key.isidentifier() or keyword.iskeyword(key):
             # names are written out as code (and the canvas runs it): allow nothing but names
@@ -135,6 +146,34 @@ def _ordered_nodes(model):
     return out
 
 
+def _layout_options(g, manager) -> str:
+    """Extra pack/grid/place arguments as code: known names with plain values only."""
+    if "options" not in g:
+        return "" if manager == "place" else ", padx=4, pady=4"
+    out = ""
+    for key, value in sorted(dict(g["options"]).items()):
+        pair = isinstance(value, (list, tuple)) and len(value) == 2 and all(type(v) in (int, float) for v in value)
+        if key in LAYOUT_OPTIONS[manager] and (pair or type(value) in (int, float, bool, str)):
+            out += f", {key}={tuple(value) if pair else value!r}"
+    return out
+
+
+def weight_lines(node, ref) -> list[str]:
+    """Grid weights of a container (or of a Tabview's tabs) and whether it fits its children."""
+    g = node.geometry
+    parts = [(ref, g.get("weights") or {})]
+    if node.type == "Tabview":
+        parts += [(f"{ref}.tab({tab!r})", weights) for tab, weights in (g.get("tab_weights") or {}).items()
+                  if tab in _tab_names(node)]
+    lines = [f"{where}.grid_{axis}configure({int(cell)}, weight={int(weight)})"
+             for where, weights in parts
+             for axis in ("column", "row") for cell, weight in sorted(dict(weights.get(axis) or {}).items())
+             if str(cell).isdecimal() and type(weight) is int]
+    if g.get("propagate") is False and node.type in ("Frame", "SegmentedButton"):
+        lines += [f"{ref}.pack_propagate(False)", f"{ref}.grid_propagate(False)"]
+    return lines
+
+
 def node_lines(node, ident, parent_ref, indent, registry) -> list[str]:
     """Every line that creates and places one widget.
 
@@ -163,12 +202,13 @@ def node_lines(node, ident, parent_ref, indent, registry) -> list[str]:
 
     manager = g.get("manager", "place")
     if manager == "grid":
-        lines.append(f"{ref}.grid(row={int(g.get('row', 0))}, column={int(g.get('column', 0))}, padx=4, pady=4)")
+        options = _layout_options(g, "grid")
+        lines.append(f"{ref}.grid(row={int(g.get('row', 0))}, column={int(g.get('column', 0))}{options})")
     elif manager == "pack":
-        lines.append(f"{ref}.pack(padx=4, pady=4)")
+        lines.append(f"{ref}.pack({_layout_options(g, 'pack')[2:]})")
     else:
-        lines.append(f"{ref}.place(x={int(g['x'])}, y={int(g['y'])})")
-    return lines
+        lines.append(f"{ref}.place(x={int(g['x'])}, y={int(g['y'])}{_layout_options(g, 'place')})")
+    return lines + weight_lines(node, ref)
 
 
 def _component_source(model) -> str:
@@ -183,7 +223,7 @@ def _build_body(model, registry, indent="    ") -> str:
     """Emit the body of build_ui: creation + placement lines."""
     idents: dict[str, str] = {}
     taken: set = set()
-    lines: list[str] = []
+    lines: list[str] = weight_lines(model.get(model.root_id), f"{indent}app")
 
     for node in _ordered_nodes(model):
         ident = safe_identifier(node.name, taken)
@@ -238,6 +278,13 @@ def _is_method(node) -> bool:
                for d in node.decorator_list)
 
 
+def string_lines(tree) -> set:
+    """Lines that continue a string: re-indenting them would change its value."""
+    return {line for n in ast.walk(tree)
+            if isinstance(n, ast.JoinedStr) or isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))
+            for line in range(n.lineno + 1, n.end_lineno + 1)}
+
+
 def _split_custom_code(code: str):
     """Split the Custom Code tab into module-level lines and class-body lines.
 
@@ -253,11 +300,7 @@ def _split_custom_code(code: str):
     except SyntaxError:                         # keep it; Python will report the error
         return [], [("    " + t if t.strip() else "", i) for i, t in enumerate(src, 1)]
 
-    inside_string = set()                       # continuation lines must not be re-indented
-    for n in ast.walk(tree):
-        if isinstance(n, ast.JoinedStr) or (isinstance(n, ast.Constant) and isinstance(n.value, (str, bytes))):
-            inside_string.update(range(n.lineno + 1, n.end_lineno + 1))
-
+    inside_string = string_lines(tree)
     module, methods, start = [], [], 1
     target = methods
     for n in tree.body:
@@ -270,7 +313,8 @@ def _split_custom_code(code: str):
     assigned = {t.id for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
                 for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)}
     used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
-            and isinstance(n.value, ast.Name) and n.value.id == "self"}
+            and isinstance(n.value, ast.Name) and (n.value.id == "self" or n.value.id[0].isupper())
+            and not hasattr(tkinter.Tk, n.attr)}        # `title = "x"` must not replace self.title()
     body = [(f"    {name} = {name}", None) for name in sorted(assigned & used)]
     body += [(t if i in inside_string or not t.strip() else "    " + t, i) for t, i in methods]
     return _trim(module), _trim(body)
@@ -291,6 +335,17 @@ def _command_names(model) -> list[str]:
         if ident and ident not in names:
             names.append(ident)
     return names
+
+
+def _defined_names(code: str) -> tuple[set, set]:
+    """(methods of the app, names that exist at module level) in the custom code."""
+    try:
+        tree = ast.parse(code)
+        table = symtable.symtable(code, "custom", "exec")
+    except (SyntaxError, ValueError):
+        return set(re.findall(r"^\s*def (\w+)\(", code, re.M)), set()
+    methods = {n.name for n in tree.body if _is_method(n)}
+    return methods, {s.get_name() for s in table.get_symbols() if s.is_assigned() or s.is_imported()} - methods
 
 
 def missing_handlers(model, source: str) -> list[str]:
@@ -324,9 +379,11 @@ def _app_class(model):
         lines += [("    def setup(self):", None),
                   ('        """Runs once after the UI is built. Add startup logic here."""', None),
                   ("        pass", None)]
-    # stub handlers that don't exist yet so the app always starts
+    methods, module_names = _defined_names(custom)
     for name in _command_names(model):
-        if f"def {name}(" not in custom and not hasattr(tkinter.Tk, name):
+        if name in module_names:                # a handler that does not take self
+            lines += [("", None), (f"    {name} = staticmethod({name})", None)]
+        elif name not in methods and not hasattr(tkinter.Tk, name):     # a stub, so the app always starts
             lines += [("", None), (f"    def {name}(self):", None),
                       (f'        """TODO: implement {name}. Auto-stubbed by the designer."""', None),
                       ("        pass", None)]
@@ -335,10 +392,17 @@ def _app_class(model):
     return module, lines
 
 
+def _future_imports(module):
+    """Python only accepts ``from __future__`` imports at the top of a file."""
+    future = [line for line in module if line[0].startswith("from __future__ import")]
+    return future, [line for line in module if line not in future]
+
+
 def generate_app_with_map(model):
     """Return (source, {app_line: custom_code_line})."""
     module, cls = _app_class(model)
-    out = [("import customtkinter as ctk", None), ("from generated_ui import build_ui", None)]
+    future, module = _future_imports(module)
+    out = future + [("import customtkinter as ctk", None), ("from generated_ui import build_ui", None)]
     if module:
         out += [("", None)] + module
     out += [("", None), ("", None)] + cls
@@ -378,10 +442,12 @@ def generate_single_file(model, registry, existing_source: str | None) -> str:
 
     # fresh single-file app: same class and custom code as a project export
     module, cls = _app_class(model)
+    future, module = _future_imports(module)
     globals_block = "\n".join(t for t, _ in module)
     return (
         '"""Single-file CustomTkinter app from CTk Studio."""\n'
-        "import customtkinter as ctk\n"
+        + "".join(t + "\n" for t, _ in future)
+        + "import customtkinter as ctk\n"
         + (f"\n{globals_block}\n" if module else "")
         + f"\n\n{generated_region}\n\n\n"
         + "\n".join(t for t, _ in cls)

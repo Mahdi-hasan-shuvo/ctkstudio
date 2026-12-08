@@ -55,7 +55,25 @@ def on_save(self):                # takes self: a method of your app
 
 Functions whose first argument is `self` become methods of the app. Everything else stays at module level.
 
-Put a method's name in a button's **Command** property to connect it. A command without a matching function gets an empty
+Problems appear under the code with their line number; click one to go there. Preview and a first export wait until they
+are fixed. Lines that use the widgets belong in a function or in `setup(self)`, because the window does not exist yet when
+the rest of the file runs.
+
+### Pasting a program
+
+Paste a CustomTkinter program, or only some widget code, and its widgets appear on the canvas. For code you type, use the
+**Move widgets to the design** button under the editor. The code is read, never run:
+
+- Widgets created with plain values move to the canvas with their layout, along with the window's title, size and theme.
+- Your functions are kept as they are, and the other start-up code goes into `setup(self)`.
+- Loops over plain values become separate widgets. What the studio cannot read, such as other loops, stays in your code and still runs. A list gives the lines.
+
+Comments directly above a moved widget are removed with its line. `Ctrl+Z` on the canvas undoes the whole move.
+
+Widgets keep their `pack` or `grid` layout until you drag them or change a position (or a stretched size) in Properties.
+Then they get a fixed position, and widgets packed after them move up.
+
+Put a function's name in a button's **Command** property to connect it. A command without a matching function gets an empty
 placeholder, so the app still starts.
 
 A FilePicker named `source` gives you `self.source_entry`, `self.source_button` and `self.browse_source()`. With
@@ -118,9 +136,8 @@ the library for every project.
 
 ## Importing existing code
 
-**Import** reads a `.py` file and rebuilds what it recognises: CustomTkinter widgets assigned to `self.name` or
-`app.name`, with literal arguments, and their `place`, `pack` or `grid` calls. The file is only parsed, never run. A
-report lists everything skipped. Your own functions are not imported, so copy them into the Custom Code tab.
+**Import** opens a `.py` file as a new project, in the same way as [pasting a program](#pasting-a-program). Your functions
+go into the Custom Code tab.
 
 ## Keyboard shortcuts
 

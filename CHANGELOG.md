@@ -2,6 +2,22 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may change behaviour.
 
+## Unreleased
+
+### Added
+- Pasted programs and widget code appear on the canvas, as one undo step. Import works the same way and keeps your functions
+- OptionMenu and SegmentedButton widgets
+- `pack`, `grid` and `place` options and grid weights of moved widgets are kept in the design
+
+### Fixed
+- Position and size fields had no effect on `pack` and `grid` widgets, and frames with such children could not be resized
+- A pasted program opened its own window instead of the design; preview and export now stop and show the line
+- Handlers that do not take `self` crashed the app at start, and lambdas or imported functions were never called
+- `from __future__` imports in custom code broke the app
+- A variable named like a window method, such as `title`, broke that method
+- Errors in custom code were cut off in the tab bar; they now have their own line
+- A widget with empty text showed CustomTkinter's default text
+
 ## 0.3.0 (2026-12-07)
 
 First version prepared for release, under the name **CTk Studio** (previously Visual CustomTkinter Studio).

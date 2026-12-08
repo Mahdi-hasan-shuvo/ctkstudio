@@ -15,6 +15,7 @@ from pygments.lexers import PythonLexer
 from pygments.token import Token
 
 from visual_customtkinter_studio import theme as T
+from visual_customtkinter_studio.core import code_sync
 from visual_customtkinter_studio.core.code_generator import generate_ui
 from visual_customtkinter_studio.panels import completion as C
 
@@ -272,7 +273,8 @@ class CodeEditor(ctk.CTkFrame):
         self.font = tkfont.Font(family=T.MONO_FAMILY, size=11)
 
         self._build_header()
-        holder = tk.Frame(self, bg=T.BG_CANVAS)
+        self._build_notice()
+        self._holder = holder = tk.Frame(self, bg=T.BG_CANVAS)
         holder.pack(fill="both", expand=True, padx=1, pady=(3, 1))
         holder.grid_rowconfigure(0, weight=1)
         holder.grid_columnconfigure(0, weight=1)
@@ -288,6 +290,7 @@ class CodeEditor(ctk.CTkFrame):
             view.text.bind("<Control-minus>", lambda e: self.change_font(-1))
         custom = self.views["custom"].text
         custom.bind("<<Modified>>", self._on_modified)
+        custom.bind("<<Paste>>", lambda e: self.after_idle(self._after_paste), add="+")
         custom.bind("<KeyRelease>", self._maybe_autocomplete, add="+")
         custom.bind("<FocusOut>", lambda e: self.after(150, self._hide_ac_if_left))
         custom.bind("<ButtonPress-1>", lambda e: self._hide_ac(), add="+")
@@ -335,9 +338,24 @@ class CodeEditor(ctk.CTkFrame):
                                               command=self._insert_snippet, **menu)
         self.snippet_menu.set("+ Snippet")
         self.snippet_menu.pack(side="left")
-        self.err_label = ctk.CTkLabel(self.tools, text="", text_color=T.DANGER, cursor="hand2", font=(T.FONT_FAMILY, 11))
-        self.err_label.pack(side="left", padx=8)
+
+    def _build_notice(self):
+        """A line under the code for problems, with the button that moves widgets to the design."""
+        self.notice = ctk.CTkFrame(self, fg_color=T.BG_ELEV, corner_radius=0, height=30)
+        self.move_btn = ctk.CTkButton(self.notice, text="", height=22, corner_radius=6, font=(T.FONT_FAMILY, 11),
+                                      fg_color=T.ACCENT, hover_color=T.ACCENT_HOVER, command=self.app.move_code_to_design)
+        self.err_label = ctk.CTkLabel(self.notice, text="", anchor="w", cursor="hand2", font=(T.FONT_FAMILY, 11))
         self.err_label.bind("<Button-1>", lambda e: self._err_line and self.views["custom"].goto(self._err_line, "errline"))
+
+    def _show_notice(self):
+        text, button = self.err_label.cget("text"), self.move_btn.cget("text")
+        if self._mode != "custom" or not (text or button):
+            self.notice.pack_forget()
+            return
+        self.move_btn.pack(side="right", padx=6, pady=4) if button else self.move_btn.pack_forget()
+        self.err_label.pack_forget()
+        self.err_label.pack(side="left", fill="x", expand=True, padx=8)
+        self.notice.pack(side="bottom", fill="x", padx=1, before=self._holder)
 
     def _set_mode(self, mode):
         self._hide_ac()
@@ -347,6 +365,7 @@ class CodeEditor(ctk.CTkFrame):
             button.configure(fg_color=T.ACCENT if on else T.BG_ELEV, hover_color=T.ACCENT_HOVER if on else T.BORDER)
             self.views[name].grid(row=0, column=0, sticky="nsew") if on else self.views[name].grid_remove()
         self.tools.pack(side="left") if mode == "custom" else self.tools.pack_forget()
+        self._show_notice()
         self.refresh_generated()
 
     def change_font(self, step):
@@ -363,6 +382,13 @@ class CodeEditor(ctk.CTkFrame):
         self.views["custom"].text.edit_modified(False)
         self._loading = False
         self._refresh_intel()
+
+    def sync_custom(self):
+        """Show code that changed outside the editor (moving widgets, undo, redo)."""
+        self._on_modified()                     # typing not stored yet always wins
+        shown = self.views["custom"].get()
+        if self.app.model.custom_code != ("" if shown.strip() == _PLACEHOLDER.strip() else shown):
+            self.load_project()
 
     def refresh_generated(self):
         if self._mode != "generated":           # regenerated when the tab is opened
@@ -392,14 +418,45 @@ class CodeEditor(ctk.CTkFrame):
         view = self.views["custom"]
         view.refresh()
         code = view.get()
-        err = C.syntax_error(code)
-        if not err:                             # keep the last good list while typing
+        found = code_sync.problems(code)
+        err = found[0] if found else None
+        if not C.syntax_error(code):                             # keep the last good list while typing
             self._defs = C.list_defs(code)
             self.jump_menu.configure(values=[f"{name}  (line {ln})" for name, ln in self._defs] or ["No functions yet"])
         self.jump_menu.set("Jump to…")
         self._err_line = err[0] if err else None
-        self.err_label.configure(text=f"⚠ line {err[0]}: {err[1]}" if err else "")
+        self._check_widgets(code, err)
         self.app.update_title()
+
+    def _check_widgets(self, code, err):
+        """Offer to move widget code to the design, or say why that is not possible."""
+        text, button, color = f"⚠ line {err[0]}: {err[1]}" if err else "", "", T.DANGER
+        if "CTk" in code or "mainloop" in code:
+            try:
+                plan = code_sync.extract(code, self.app.registry)
+            except code_sync.CodeSyncError as e:        # only a problem if the code cannot stay as it is
+                if err:
+                    self._err_line, text = e.line, f"⚠ {e}"
+            except (SyntaxError, RecursionError):
+                pass
+            else:
+                count = len(plan.nodes)
+                if count or plan.own_window:
+                    button = f"Move {count} widget{'s' * (count != 1)} to the design"
+                if count and not err:
+                    text, color = "This code creates widgets that the canvas does not show.", T.TEXT_DIM
+        self.err_label.configure(text=text, text_color=color)
+        self.move_btn.configure(text=button)
+        self._show_notice()
+
+    def _after_paste(self):
+        """Pasted widgets go straight to the canvas (undoable)."""
+        self._on_modified()
+        if self._intel_job:
+            self.after_cancel(self._intel_job)
+        self._refresh_intel()
+        if self.move_btn.cget("text"):
+            self.app.move_code_to_design()
 
     def _jump_to_def(self, value):
         self.jump_menu.set("Jump to…")

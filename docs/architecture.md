@@ -30,7 +30,7 @@ the widgets that changed.
 **Canvas widgets receive no input.** Their own mouse and keyboard bindings are removed and replaced by the designer's, so
 a click selects a button instead of pressing it.
 
-**User code never runs in the studio.** Previews are separate processes, and the importer only uses `ast`.
+**User code never runs in the studio.** Previews are separate processes, and the importer and `core/code_sync.py` (pasted code) only use `ast`.
 
 ## Where things are
 

@@ -707,3 +707,179 @@ def test_every_inspector_property_is_accepted_by_ctk(app):
             widget, error = render(node, app.canvas_panel.surface, app.registry)
             outer(widget).destroy()
             assert error is None, f"{kind}.{f['key']}: {error}"
+
+
+# --- pasted code -----------------------------------------------------------
+def paste(app, code):
+    ed = app.code_editor
+    ed._set_mode("custom")
+    ed.text.focus_force()
+    ed.text.tag_add("sel", "1.0", "end-1c")
+    app.clipboard_clear()
+    app.clipboard_append(code)
+    ed.text.event_generate("<<Paste>>")
+    settle(app, 300)
+
+
+def click(mouse, widget):
+    mouse.drag(widget.winfo_rootx() + widget.winfo_width() // 2, widget.winfo_rooty() + widget.winfo_height() // 2, 0, 0)
+
+
+def answer(monkeypatch, value):
+    monkeypatch.setattr(app_window.messagebox, "askyesnocancel", lambda *a, **k: value)
+
+
+@pytest.mark.parametrize("sample", ["CLASS_APP", "SCRIPT_APP", "MAIN_APP"])
+def test_pasted_program_moves_to_the_canvas_and_matches_the_export(app, mouse, tmp_path, sample):
+    from visual_customtkinter_studio.tests import test_code_sync
+    code = getattr(test_code_sync, sample)
+    # widgets made in a loop exist only in the running app and would stretch their parent
+    code = "\n".join(t for t in code.split("\n") if "range(len" not in t and "Opt {i}" not in t)
+    paste(app, code)
+    ed = app.code_editor
+    settle(app, 400)
+    assert len(app.model.nodes) > 2 and not ed.notice.winfo_ismapped()
+    assert ed.views["custom"].get() == app.model.custom_code != code
+    app.canvas_panel.set_zoom(1.0)
+    settle(app, 500)
+    canvas, export = measure_canvas(app), measure_export(app.model, app.registry, tmp_path / "x")
+    if sample == "SCRIPT_APP":          # on the hidden tab "Two": Tk has not given it a position yet
+        assert canvas.pop("button_1")[0][2:] == export.pop("button_1")[0][2:] == [1, 1]
+    assert canvas == export
+
+    app.cmd_preview()
+    settle(app, 2500)
+    assert app.preview.is_running() and not app._preview_errors
+    app.cmd_stop()
+    wait_for_preview(app)
+
+    moved = app.model.custom_code
+    press_key(app, "<Control-z>", app.canvas_panel.canvas)
+    assert ed.views["custom"].get() == app.model.custom_code == code and len(app.model.nodes) == 1
+    app.cmd_redo()
+    assert ed.views["custom"].get() == moved and len(app.model.nodes) > 2
+
+
+def test_a_pasted_program_can_replace_or_join_the_design(app, mouse, monkeypatch):
+    add(app, "Slider", 100, 100)
+    code = "import customtkinter as ctk\napp = ctk.CTk()\nb = ctk.CTkButton(app)\nb.pack()\napp.mainloop()\n"
+    for choice, expected in ((None, ["Slider"]), (False, ["Slider", "Button"]), (True, ["Button"])):
+        answer(monkeypatch, choice)
+        paste(app, code)
+        assert [n.type for n in app.model.children_of(app.model.root_id)] == expected
+        if choice is not None:
+            app.cmd_undo()
+            assert [n.type for n in app.model.children_of(app.model.root_id)] == ["Slider"]
+
+
+def test_errors_are_visible_and_stop_the_export(app, monkeypatch, tmp_path):
+    app.geometry("1100x700+10+10")
+    paste(app, "x = 1\ndef go(self):\n    print('a' 3)\n")
+    label = app.code_editor.err_label
+    assert "line 3" in label.cget("text") and label.winfo_viewable()
+    assert label.winfo_width() >= 400                           # not squeezed into the tab bar
+    path = tmp_path / "out.py"
+    monkeypatch.setattr(app_window.filedialog, "asksaveasfilename", lambda **k: str(path))
+    app.cmd_export_single()
+    assert not path.exists() and "line 3" in app.status.cget("text")
+    paste(app, "def go(self):\n    print('a')\n")
+    assert not app.code_editor.notice.winfo_ismapped()
+    app.cmd_export_single()
+    assert path.exists()
+
+
+def test_design_changes_never_undo_typing(app):
+    ed = app.code_editor
+    ed._set_mode("custom")
+    ed.text.delete("1.0", "end")
+    ed.text.insert("1.0", "value = 1")
+    add(app, "Button", 100, 100)                                # before Tk reports the edit
+    assert ed.views["custom"].get() == app.model.custom_code == "value = 1"
+
+
+def test_undoing_a_move_keeps_later_code_edits_for_redo(app, mouse):
+    app.code_editor._set_mode("custom")                         # typed, not pasted: the button moves it
+    app.code_editor.text.delete("1.0", "end")
+    app.code_editor.text.insert("1.0", "def setup(self):\n    self.a = ctk.CTkEntry(self)\n    self.a.pack()\n    print(1)\n")
+    settle(app, 300)
+    click(mouse, app.code_editor.move_btn)
+    app.code_editor.text.insert("end", "later = 1\n")
+    app.update()
+    app.cmd_undo()
+    assert "CTkEntry" in app.model.custom_code
+    app.cmd_redo()
+    assert "later = 1" in app.code_editor.views["custom"].get()
+
+
+def test_a_centred_widget_can_be_dragged(app, mouse):
+    node = new_node("Button", "b", app.model.root_id, geometry=dict(
+        x=0, y=0, width=120, height=30, options={"relx": 0.5, "rely": 0.5, "anchor": "center"}))
+    app.model.add(node, app.model.root_id)
+    settle(app)
+    x, y = center(app, node)
+    mouse.drag(x, y, 40, -60)
+    moved = center(app, node)
+    assert abs(moved[0] - x - 40) <= 6 and abs(moved[1] - y + 60) <= 6 and "options" not in node.geometry
+
+
+def visible_boxes(window):
+    """Every CustomTkinter widget on screen, as the driver in test_code_sync lists them."""
+    def walk(w):
+        for c in w.winfo_children():
+            if c.winfo_viewable():
+                if type(c).__name__.startswith("CTk"):
+                    yield [type(c).__name__, c.winfo_rootx() - window.winfo_rootx(),
+                           c.winfo_rooty() - window.winfo_rooty(), c.winfo_width(), c.winfo_height()]
+                yield from walk(c)
+    return sorted(walk(window))
+
+
+@pytest.fixture
+def dashboard(app):
+    from visual_customtkinter_studio.tests.test_code_sync import DASHBOARD
+    paste(app, DASHBOARD)
+    app.toggle_panel("editor")
+    app.state("zoomed")
+    settle(app, 300)
+    app.canvas_panel.set_zoom(1.0)
+    settle(app, 600)
+    return app
+
+
+def test_canvas_looks_like_the_original_program(dashboard, tmp_path):
+    from visual_customtkinter_studio.tests import test_code_sync
+    (tmp_path / "original.py").write_text(test_code_sync.DASHBOARD, encoding="utf-8")
+    _, original = test_code_sync.run(tmp_path, "original.py")
+    expected = sorted([kind, *box] for kind, _text, *box in original["widgets"])
+    assert len(expected) > 30 and visible_boxes(dashboard.canvas_panel.surface) == expected
+
+
+def test_every_pasted_widget_can_be_selected_and_edited(dashboard, mouse):
+    app, canvas = dashboard, dashboard.canvas_panel
+    nodes = [n for n in app.model.nodes.values() if n.id != app.model.root_id]
+    assert len(nodes) == 18
+    for node in nodes:
+        w = outer(canvas._widgets[node.id])
+        inset = 3 if node.children else min(12, w.winfo_width() // 2)           # a container's own edge
+        mouse.drag(w.winfo_rootx() + inset, w.winfo_rooty() + (3 if node.children else w.winfo_height() // 2), 0, 0)
+        assert canvas.selected_id == node.id, node.name
+        settle(app, 30)
+        for key, value in (("x", 37), ("width", 211)):
+            before = cg.generate_ui(app.model, app.registry)
+            field = app.inspector._value_widgets["geo_" + key]
+            old = [int(app.inspector._value_widgets["geo_" + k]["widget"].get()) for k in ("x", "y", "width", "height")]
+            field["widget"].delete(0, "end")
+            field["widget"].insert(0, str(value))
+            field["commit"]()
+            settle(app, 30)
+            w = outer(canvas._widgets[node.id])
+            parent = canvas._content(node.parent_id, node.geometry.get("slot"))
+            now = [w.winfo_rootx() - parent.winfo_rootx(), w.winfo_rooty() - parent.winfo_rooty(),
+                   w.winfo_width(), w.winfo_height()]
+            want = [value, *old[1:]] if key == "x" else None
+            assert want is None or now == want, (node.name, key, now, want)
+            assert now[2] == value or key == "x", (node.name, key, now)
+            assert cg.generate_ui(app.model, app.registry) != before
+            app.cmd_undo()
+            assert cg.generate_ui(app.model, app.registry) == before
+            settle(app, 30)

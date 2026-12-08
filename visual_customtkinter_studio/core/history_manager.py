@@ -146,6 +146,31 @@ class CompositeCommand(Command):
             c.revert()
 
 
+class MoveCodeCommand(Command):
+    """Custom code turned into widgets: design and code change together."""
+
+    def __init__(self, model: ProjectModel, change):
+        self.model, self.change = model, change
+        self.before = self.after = None
+
+    def _state(self):
+        m = self.model
+        return copy.deepcopy((m.nodes, m.settings, m.custom_code))
+
+    def _restore(self, state):
+        # what is replaced was saved first, so edits made to the code since then are not lost
+        self.model.nodes, self.model.settings, self.model.custom_code = copy.deepcopy(state)
+        self.model._notify()
+
+    def apply(self):
+        self.before = self._state()
+        self.change() if self.after is None else self._restore(self.after)
+
+    def revert(self):
+        self.after = self._state()
+        self._restore(self.before)
+
+
 class HistoryManager:
     def __init__(self, model: ProjectModel):
         self.model = model

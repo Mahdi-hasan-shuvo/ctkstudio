@@ -96,6 +96,7 @@ class DesignCanvas(ctk.CTkFrame):
         self.canvas = tk.Canvas(self, bg=T.BG_CANVAS, highlightthickness=0, bd=0, width=1, height=1)
         self.canvas.pack(fill="both", expand=True, padx=1, pady=(0, 1))
         self.surface = tk.Canvas(self.canvas, highlightthickness=0, bd=0)
+        self._weights: dict[str, dict] = {}
         self._item = self.canvas.create_window(self.OX, self.OY, anchor="nw", window=self.surface)
         self._caption = self.canvas.create_text(0, 0, anchor="sw", fill=T.TEXT_DIM, font=(T.FONT_FAMILY, 9))
 
@@ -235,6 +236,7 @@ class DesignCanvas(ctk.CTkFrame):
         for nid in list(self._widgets):
             if nid in self._widgets and nid not in self.model.nodes:
                 self._drop(nid)
+        self._sync_weights()
         with zoomed(self.zoom):
             self._sync_children(self.model.root_id)
 
@@ -242,6 +244,15 @@ class DesignCanvas(ctk.CTkFrame):
         if self.selected_id not in self.selected_ids:
             self.selected_id = next(iter(self.selected_ids), None)
         self._place_surface()
+
+    def _sync_weights(self):
+        """The window's own grid weights (other containers have theirs in their code)."""
+        for axis, configure in (("column", self.surface.grid_columnconfigure), ("row", self.surface.grid_rowconfigure)):
+            weights = self.model.get(self.model.root_id).geometry.get("weights", {}).get(axis, {})
+            new = {int(cell): weight for cell, weight in weights.items() if str(cell).isdecimal() and type(weight) is int}
+            for cell in self._weights.get(axis, {}).keys() | new.keys():
+                configure(cell, weight=new.get(cell, 0))
+            self._weights[axis] = new
 
     def _draw_surface(self, w, h):
         dark = ctk.get_appearance_mode() == "Dark"
@@ -264,7 +275,8 @@ class DesignCanvas(ctk.CTkFrame):
             props = {k: v for k, v in node.props.items() if k != "command"}
             manager = node.geometry.get("manager", "place")
             cell = (node.geometry.get("row"), node.geometry.get("column")) if manager == "grid" else None
-            sig = (node.type, repr(sorted(props.items())), parent_id, node.geometry.get("slot"), manager, cell)
+            sig = (node.type, repr(sorted(props.items())), parent_id, node.geometry.get("slot"),
+                   self._container_sig(node), manager, cell, repr(node.geometry.get("options")))
             if self._sig.get(node.id) != sig:
                 self._create(node, sig)
                 created = True
@@ -275,6 +287,39 @@ class DesignCanvas(ctk.CTkFrame):
         if created or order != self._order.get(parent_id):
             self._restack(children)
             self._order[parent_id] = order
+
+    @staticmethod
+    def _container_sig(node):
+        return repr([node.geometry.get(k) for k in ("weights", "tab_weights", "propagate")])
+
+    def _fits_children(self, node):
+        """A frame shrinks or grows to its packed or gridded children, whatever its own size says."""
+        if node.type == "SegmentedButton":      # fits its texts
+            return node.geometry.get("propagate") is not False and node.props.get("dynamic_resizing") is not False
+        return node.type == "Frame" and node.geometry.get("propagate") is not False and any(
+            c.geometry.get("manager", "place") != "place" for c in self.model.children_of(node.id))
+
+    def is_managed(self, node):
+        """True if the layout, not x/y/width/height, decides where the widget is."""
+        return node.geometry.get("manager", "place") != "place" or bool(node.geometry.get("options"))
+
+    def is_stretched(self, node):
+        options = node.geometry.get("options") or {}
+        return bool({"fill", "relwidth", "relheight"} & set(options)) or len(options.get("sticky", "")) > 1 \
+            or self._fits_children(node)
+
+    def absolute_geometry(self, node):
+        """The same place and size on screen, as plain x/y/width/height."""
+        self.canvas.update_idletasks()
+        w, parent = outer(self._widgets[node.id]), self._content(node.parent_id, node.geometry.get("slot"))
+        g = dict(node.geometry, manager="place",
+                 width=round(w.winfo_width() / self.scale), height=round(w.winfo_height() / self.scale),
+                 x=round((w.winfo_rootx() - parent.winfo_rootx()) / self.scale),
+                 y=round((w.winfo_rooty() - parent.winfo_rooty()) / self.scale))
+        g.pop("options", None)
+        if self._fits_children(node):
+            g["propagate"] = False              # from now on its own size counts
+        return g
 
     def _restack(self, siblings):
         for node in siblings:                   # stacking follows the model's order
@@ -311,7 +356,7 @@ class DesignCanvas(ctk.CTkFrame):
         g, widget = node.geometry, self._widgets[node.id]
         old = self._geo[node.id]
         if (g["width"], g["height"]) != (old["width"], old["height"]):
-            if node.type == "ComboBox":         # CTk does not re-layout its entry on resize
+            if node.type in ("ComboBox", "OptionMenu"):     # CTk does not re-layout these on resize
                 with zoomed(self.zoom):
                     self._create(node, self._sig[node.id])
                 self._restack(self.model.children_of(node.parent_id))
@@ -478,15 +523,16 @@ class DesignCanvas(ctk.CTkFrame):
         op["start"] = {}
         for nid in op["old"]:
             node, w = self.model.get(nid), outer(self._widgets[nid])
-            if node.geometry.get("manager", "place") != "place":
-                parent = self._content(node.parent_id, node.geometry.get("slot"))
-                node.geometry.update(
-                    manager="place",
-                    width=round(w.winfo_width() / self.scale), height=round(w.winfo_height() / self.scale),
-                    x=round((w.winfo_rootx() - parent.winfo_rootx()) / self.scale),
-                    y=round((w.winfo_rooty() - parent.winfo_rooty()) / self.scale))
-                w.pack_forget() if w.winfo_manager() == "pack" else w.grid_forget()
-                self._sig[nid] = self._sig[nid][:4] + ("place", None)
+            if self.is_managed(node) or self._fits_children(node):
+                new = self.absolute_geometry(node)
+                node.geometry.clear()
+                node.geometry.update(new)
+                {"pack": w.pack_forget, "grid": w.grid_forget, "place": w.place_forget}[w.winfo_manager()]()
+                if new.get("propagate") is False:
+                    w.pack_propagate(False)
+                    w.grid_propagate(False)
+                    w.configure(width=new["width"], height=new["height"])
+                self._sig[nid] = self._sig[nid][:4] + (self._container_sig(node), "place", None, "None")
                 self._apply_geometry(node)
             op["start"][nid] = dict(node.geometry)
 

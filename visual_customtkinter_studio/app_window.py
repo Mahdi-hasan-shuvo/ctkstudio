@@ -22,13 +22,13 @@ from visual_customtkinter_studio import theme as T
 from visual_customtkinter_studio.core.widget_registry import build_default_registry
 from visual_customtkinter_studio.core.project_model import ProjectModel
 from visual_customtkinter_studio.core.history_manager import (
-    HistoryManager, AddCommand, RemoveCommand, CompositeCommand, AddSubtreeCommand,
+    HistoryManager, AddCommand, RemoveCommand, CompositeCommand, AddSubtreeCommand, MoveCodeCommand,
 )
 from visual_customtkinter_studio.core import component_store
 from visual_customtkinter_studio.designer import grouping
 from visual_customtkinter_studio.designer.alignment import snap
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
-from visual_customtkinter_studio.core import code_generator, project_serializer, importer
+from visual_customtkinter_studio.core import code_generator, code_sync, project_serializer
 from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
@@ -197,9 +197,14 @@ class App(ctk.CTk):
     # --- model refresh ----------------------------------------------------
     def _on_model_changed(self):
         self.toolbar.set_undo_redo(self.history.can_undo(), self.history.can_redo())
+        mode = self.model.settings.get("appearance", "dark")
+        if self.toolbar.theme_menu.get() != mode.capitalize():          # changed by undo or pasted code
+            ctk.set_appearance_mode(mode)
+            self.toolbar.theme_menu.set(mode.capitalize())
         self.canvas_panel.sync()
         self.selected_id = self.canvas_panel.selected_id
         self.code_editor.refresh_generated()
+        self.code_editor.sync_custom()
         self._refresh_inspector()
         self.update_title()
 
@@ -587,7 +592,7 @@ class App(ctk.CTk):
             return
         try:
             code = open(path, encoding="utf-8").read()
-            model, report = importer.import_source(code, self.registry)   # never executes the file
+            plan = code_sync.extract(code, self.registry)       # never executes the file
         except SyntaxError as e:
             messagebox.showerror("Import failed", f"Could not parse the file:\n{e}")
             self.set_status("Import failed: syntax error", error=True)
@@ -595,9 +600,64 @@ class App(ctk.CTk):
         except Exception as e:
             messagebox.showerror("Import failed", str(e))
             return
+        model = ProjectModel()
+        plan.apply_to(model)
         self._load_model(model, saved=False)
-        messagebox.showinfo("Import report", "\n".join(report))
-        self.set_status(report[0])
+        self.set_status(f"Imported {len(plan.nodes)} widget(s). Your other code is in Custom Code.")
+        self._report_code_widgets(plan)
+
+    def move_code_to_design(self):
+        """Turn widgets written in the Custom Code tab into design widgets (one undo step)."""
+        self.inspector.flush_pending()
+        model, code = self.model, self.model.custom_code
+        existing = {n.name for n in model.nodes.values() if n.id != model.root_id}
+        try:
+            own_window = code_sync.extract(code, self.registry).own_window
+            replace = False
+            if own_window and existing:
+                replace = messagebox.askyesnocancel(
+                    "Move to the design", "This code is a complete app, and your design already has widgets.\n\n"
+                    "Yes: replace the current design\nNo: keep it and add the new widgets\n\nYou can undo this.", parent=self)
+                if replace is None:
+                    return
+            plan = code_sync.extract(code, self.registry, () if replace else existing)
+        except code_sync.CodeSyncError as e:
+            self._show_code_problem(e.line, e.message)
+            return
+        except SyntaxError as e:
+            self._show_code_problem(e.lineno or 1, e.msg)
+            return
+
+        def change():
+            if replace:
+                for child in list(model.get(model.root_id).children):
+                    model.remove(child)
+                model.get(model.root_id).geometry.pop("weights", None)
+            plan.apply_to(model, window=own_window and (replace or not existing))
+        self.history.do(MoveCodeCommand(model, change))
+        self.canvas_panel.canvas.focus_set()    # so Ctrl+Z undoes this, not typing
+        self.set_status(f"Moved {len(plan.nodes)} widget(s) to the design. Your other code is in Custom Code.")
+        self._report_code_widgets(plan)
+
+    def _report_code_widgets(self, plan):
+        if plan.notes:
+            messagebox.showinfo("Some parts stay in your code", "These still run in the preview and the exported app, "
+                                "but the canvas does not show them (line numbers of the original code):\n\n"
+                                + "\n".join(f"Line {line}: {why}" for line, why in plan.notes[:20])
+                                + ("\n…" if len(plan.notes) > 20 else ""), parent=self)
+
+    def _show_code_problem(self, line, message):
+        if "editor" in self._hidden:
+            self.toggle_panel("editor")
+        self.code_editor.goto_line(line, error=True)
+        self.set_status(f"Custom Code, line {line}: {message}", error=True)
+
+    def _code_is_ready(self) -> bool:
+        """False, with the line shown, if the custom code cannot work in the app."""
+        found = code_sync.problems(self.model.custom_code)
+        if found:
+            self._show_code_problem(*found[0])
+        return not found
 
     def cmd_undo(self):
         self.history.undo()
@@ -610,6 +670,8 @@ class App(ctk.CTk):
     # --- preview ----------------------------------------------------------
     def cmd_preview(self):
         self.inspector.flush_pending()
+        if not self._code_is_ready():
+            return
         if not self.export_dir:
             self.export_dir = tempfile.mkdtemp(prefix="vcts_preview_")
         # throwaway folder: the model's custom code is canonical, so rewrite app.py
@@ -657,6 +719,8 @@ class App(ctk.CTk):
         app_path = os.path.join(d, "app.py")
         try:
             existing = self._read(app_path)
+            if not existing and not self._code_is_ready():      # an existing app.py keeps its own code
+                return
             code_generator.export_project(self.model, self.registry, d, existing_app=existing)
         except OSError as e:
             messagebox.showerror("Export failed", str(e))
@@ -672,6 +736,8 @@ class App(ctk.CTk):
             return
         try:
             existing = self._read(path)
+            if not existing and not self._code_is_ready():
+                return
             src = code_generator.generate_single_file(self.model, self.registry, existing)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(src)

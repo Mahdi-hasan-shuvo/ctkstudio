@@ -75,6 +75,11 @@ def from_dict(d: dict) -> ProjectModel:
         for key in ("x", "y", "width", "height", "row", "column"):
             if not isinstance(node.geometry.get(key, 0), (int, float)):
                 raise ProjectLoadError(f"'{node.name}' has an invalid {key} in the project file")
+        tabs = node.geometry.get("tab_weights", {})
+        all_weights = [node.geometry.get("weights", {})] + (list(tabs.values()) if isinstance(tabs, dict) else [None])
+        if not isinstance(node.geometry.get("options", {}), dict) or not all(
+                isinstance(w, dict) and all(isinstance(cells, dict) for cells in w.values()) for w in all_weights):
+            raise ProjectLoadError(f"'{node.name}' has invalid layout options in the project file")
         model.nodes[node.id] = node
 
     model.root_id = d["root_id"]
