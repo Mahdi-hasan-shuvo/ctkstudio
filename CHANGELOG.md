@@ -2,7 +2,7 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may change behaviour.
 
-## Unreleased
+## 0.4.0 (2026-12-08)
 
 ### Added
 - Pasted programs and widget code appear on the canvas, as one undo step. Import works the same way and keeps your functions

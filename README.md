@@ -95,8 +95,6 @@ read, never run.
 
 ![A CustomTkinter dashboard pasted as Python code and shown as editable widgets in CTk Studio](docs/assets/paste-customtkinter-code.png)
 
-> Newer than release 0.3.0: install with pip to use it. The 0.3.0 Windows download has only a basic Import.
-
 ## Features
 
 | | |

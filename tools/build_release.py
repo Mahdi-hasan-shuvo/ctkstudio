@@ -2,6 +2,8 @@
 
     pip install -e .[dev] build pyinstaller
     python tools/build_release.py
+
+Use a new virtual environment: PyInstaller also bundles unrelated packages it finds.
 """
 import importlib.util
 import shutil
