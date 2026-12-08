@@ -2,11 +2,20 @@
   <img src="docs/assets/logo.svg" width="88" alt="CTk Studio logo">
 </p>
 
-<h1 align="center">CTk Studio</h1>
+<h1 align="center">CTk Studio: Drag-and-Drop GUI Builder for CustomTkinter</h1>
 
 <p align="center">
-  <b>A visual drag-and-drop GUI builder for <a href="https://github.com/TomSchimansky/CustomTkinter">CustomTkinter</a>.</b><br>
-  Design the window, write the logic next to it, export plain Python you own.
+  <b>A free, open-source visual GUI designer for Python and <a href="https://github.com/TomSchimansky/CustomTkinter">CustomTkinter</a>.</b><br>
+  Drag widgets onto the window, or paste code you already have. Write the logic next to it and export plain Python you own.
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#build-a-python-gui-in-two-minutes">Tutorial</a> ·
+  <a href="#turn-customtkinter-code-into-a-visual-design">Paste your code</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#faq">FAQ</a> ·
+  <a href="docs/user-guide.md">User guide</a>
 </p>
 
 <p align="center">
@@ -17,7 +26,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/demo.gif" width="860" alt="Dragging a label, entry and button onto the canvas while the Python code updates below">
+  <img src="docs/assets/demo.gif" width="860" alt="Building a CustomTkinter GUI by drag and drop in CTk Studio while the Python code updates below">
 </p>
 
 ## Why CTk Studio
@@ -26,6 +35,7 @@
   designer, the preview and the finished app cannot drift apart. Tests compare them pixel by pixel.
 - **Your code lives with the design.** Write imports, functions and handlers in the Custom Code tab and reach every
   widget as `self.<name>`. Regenerating the UI never touches them.
+- **Start from existing code.** Paste a CustomTkinter program and edit its widgets on the canvas.
 - **No lock-in.** You get ordinary CustomTkinter code. The exported app does not need CTk Studio.
 
 ## Install
@@ -55,7 +65,7 @@ ctkstudio
 ```
 </details>
 
-## Build something in two minutes
+## Build a Python GUI in two minutes
 
 Open [`examples/word_counter.vcts.json`](examples/word_counter.vcts.json) to see the finished version.
 
@@ -75,19 +85,45 @@ Open [`examples/word_counter.vcts.json`](examples/word_counter.vcts.json) to see
 
 | In the designer | Exported and running on its own |
 |---|---|
-| ![Word Counter open in CTk Studio](docs/assets/screenshot.png) | ![The exported Word Counter app](docs/assets/exported-app.png) |
+| ![Word Counter app open in the CTk Studio GUI designer](docs/assets/screenshot.png) | ![The exported CustomTkinter Word Counter app running](docs/assets/exported-app.png) |
+
+## Turn CustomTkinter code into a visual design
+
+Paste a program into the **Custom Code** tab, or open a `.py` file with **Import**. Its widgets appear on the canvas with
+their `pack`, `grid` or `place` layout, ready to select, move and restyle. Your functions are kept, and the code is only
+read, never run.
+
+![A CustomTkinter dashboard pasted as Python code and shown as editable widgets in CTk Studio](docs/assets/paste-customtkinter-code.png)
+
+> Newer than release 0.3.0: install with pip to use it. The 0.3.0 Windows download has only a basic Import.
 
 ## Features
 
 | | |
 |---|---|
 | **Canvas** | Real widgets, snapping and alignment guides, multi-select, grouping, nesting by drag, zoom, pan, full undo/redo |
-| **22 widgets** | All the everyday ones, plus Tabview, ScrollableFrame, Table, Navigation, file and folder pickers, and a FileUpload drop zone with validation |
-| **Code editor** | Highlighting, completion for your widget names, jump to function, snippets, live syntax check |
+| **24 widgets** | Button, Label, Entry, Textbox, Checkbox, Switch, Slider, ComboBox, OptionMenu and more, plus Tabview, ScrollableFrame, Table, Navigation, file and folder pickers, and a FileUpload drop zone with validation |
+| **Code editor** | Highlighting, completion for your widget names, jump to function, snippets, errors with line numbers as you type |
 | **Preview** | Runs your app in a separate process; click a traceback line to jump to your code |
 | **Export** | A two-file project or a single `.py`. Re-exporting keeps the code you wrote |
 | **Reuse** | Save any widget group as a component and use it in other projects |
-| **Import** | Rebuilds a design from existing CustomTkinter code. The file is parsed, never executed, and anything that stays code is listed |
+| **Import** | Turns existing CustomTkinter code into an editable design. The file is parsed, never executed, and anything that stays code is listed |
+
+## FAQ
+
+**Is CTk Studio free?** Yes. It is open source under the MIT licence, also for commercial apps.
+
+**Do I need to know Python?** Not to design a window. To make buttons do something, you write short Python functions.
+
+**Can I edit an existing CustomTkinter app visually?** Yes, [paste or import its code](#turn-customtkinter-code-into-a-visual-design).
+Widgets created with plain values become editable; the rest stays in your code and still runs.
+
+**Does it work with plain Tkinter, PyQt or Kivy?** No. It designs CustomTkinter apps. See
+[other tools](#other-tools-to-consider) for standard Tkinter.
+
+**Does the exported app need CTk Studio?** No, only `customtkinter`. FileUpload can also use `tkinterdnd2` for drag and drop.
+
+More answers are in the [FAQ and troubleshooting guide](docs/faq.md).
 
 ## Documentation
 
