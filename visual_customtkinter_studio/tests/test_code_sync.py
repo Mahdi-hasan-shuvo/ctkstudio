@@ -392,3 +392,9 @@ def test_layout_options_survive_saving_and_cannot_carry_code():
     calls = {n.func.id for n in ast.walk(ast.parse(cg.generate_ui(again, REG)))
              if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
     assert "pwned" not in calls
+
+
+def test_a_stray_comma_after_a_layout_call_does_not_hide_the_widget():
+    code = CLASS_APP.replace('self.bar.grid(row=2, column=0, pady=10)', 'self.bar.grid(row=2, column=0, pady=10),')
+    assert code != CLASS_APP
+    assert cg.generate_ui(convert(code)[0], REG) == cg.generate_ui(convert(CLASS_APP)[0], REG)

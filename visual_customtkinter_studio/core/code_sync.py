@@ -186,6 +186,9 @@ class _Extractor:
     def __init__(self, code, registry, taken):
         self.tree, self.src = ast.parse(code), code.split("\n")
         self.strings = string_lines(self.tree)
+        for n in ast.walk(self.tree):           # `button.pack(),` is a tuple, but works like `button.pack()`
+            if isinstance(n, ast.Expr) and isinstance(n.value, ast.Tuple) and len(n.value.elts) == 1:
+                n.value = n.value.elts[0]
         self.registry, self.design_names = registry, set(taken)
         self.plan = Plan(own_window=_window_line(self.tree) is not None)
         self.attrs = {}                 # self.<name> -> (node, tab)
