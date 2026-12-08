@@ -155,11 +155,12 @@ class MoveCodeCommand(Command):
 
     def _state(self):
         m = self.model
-        return copy.deepcopy((m.nodes, m.settings, m.custom_code))
+        return copy.deepcopy((m.nodes, m.settings, m.custom_code, m.source, m.linked))
 
     def _restore(self, state):
         # what is replaced was saved first, so edits made to the code since then are not lost
-        self.model.nodes, self.model.settings, self.model.custom_code = copy.deepcopy(state)
+        m = self.model
+        m.nodes, m.settings, m.custom_code, m.source, m.linked = copy.deepcopy(state)
         self.model._notify()
 
     def apply(self):
@@ -172,33 +173,43 @@ class MoveCodeCommand(Command):
 
 
 class HistoryManager:
-    def __init__(self, model: ProjectModel):
+    """``ready()`` says if the design may change now; ``update()`` writes a change into an
+    imported program, or returns False to refuse it."""
+
+    def __init__(self, model: ProjectModel, ready=lambda: True, update=lambda: True):
         self.model = model
+        self._ready, self._update = ready, update
         self._undo: list[Command] = []
         self._redo: list[Command] = []
 
-    def do(self, command: Command):
+    def do(self, command: Command, check=True) -> bool:
+        """Run a command; False if it was refused, and nothing changed."""
+        if check and not self._ready():
+            return False
         # batch: observers run once, after the stacks are up to date
         with self.model.batch():
             command.apply()
+            if not self._update():
+                command.revert()
+                return False
             self._undo.append(command)
             self._redo.clear()
+        return True
+
+    def _step(self, source, target, run):
+        if not source or not self._ready():
+            return
+        with self.model.batch():
+            cmd = source.pop()
+            run(cmd)
+            self._update()
+            target.append(cmd)
 
     def undo(self):
-        if not self._undo:
-            return
-        with self.model.batch():
-            cmd = self._undo.pop()
-            cmd.revert()
-            self._redo.append(cmd)
+        self._step(self._undo, self._redo, lambda cmd: cmd.revert())
 
     def redo(self):
-        if not self._redo:
-            return
-        with self.model.batch():
-            cmd = self._redo.pop()
-            cmd.apply()
-            self._undo.append(cmd)
+        self._step(self._redo, self._undo, lambda cmd: cmd.apply())
 
     def can_undo(self) -> bool:
         return bool(self._undo)

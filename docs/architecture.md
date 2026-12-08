@@ -30,6 +30,8 @@ the widgets that changed.
 **Canvas widgets receive no input.** Their own mouse and keyboard bindings are removed and replaced by the designer's, so
 a click selects a button instead of pressing it.
 
+**An imported program keeps its source.** `core/source_sync.py` writes design changes into the original text, reads the result again, and refuses the change if it does not match the design.
+
 **User code never runs in the studio.** Previews are separate processes, and the importer and `core/code_sync.py` (pasted code) only use `ast`.
 
 ## Where things are

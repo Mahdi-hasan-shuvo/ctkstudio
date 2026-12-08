@@ -42,6 +42,7 @@ def to_dict(model: ProjectModel) -> dict:
         "root_id": model.root_id,
         "nodes": [_node_to_dict(n) for n in model.nodes.values()],
         "custom_code": getattr(model, "custom_code", ""),
+        **({} if model.source is None else {"source": model.source}),
     }
 
 
@@ -90,6 +91,9 @@ def from_dict(d: dict) -> ProjectModel:
     except (TypeError, ValueError) as e:
         raise ProjectLoadError(f"Project 'settings' is not a valid mapping: {e}")
     model.custom_code = d.get("custom_code", "")
+    model.source = d.get("source")
+    if not isinstance(model.source, (str, type(None))):
+        raise ProjectLoadError("Project 'source' must be text")
     return model
 
 

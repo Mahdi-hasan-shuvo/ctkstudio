@@ -28,7 +28,7 @@ from visual_customtkinter_studio.core import component_store
 from visual_customtkinter_studio.designer import grouping
 from visual_customtkinter_studio.designer.alignment import snap
 from visual_customtkinter_studio.core.preview_engine import PreviewEngine
-from visual_customtkinter_studio.core import code_generator, code_sync, project_serializer
+from visual_customtkinter_studio.core import code_generator, code_sync, project_serializer, source_sync
 from visual_customtkinter_studio.core.widget_node import new_node
 from visual_customtkinter_studio.panels.toolbar import Toolbar
 from visual_customtkinter_studio.panels.widget_library import WidgetLibrary
@@ -124,7 +124,7 @@ class App(ctk.CTk):
 
         self.registry = build_default_registry()
         self.model = ProjectModel()
-        self.history = HistoryManager(self.model)
+        self.history = HistoryManager(self.model, self._program_is_read, self._update_program)
         self.preview = PreviewEngine()
         self.project_path: str | None = None
         self.export_dir: str | None = None
@@ -329,8 +329,7 @@ class App(ctk.CTk):
 
     def delete_selected(self):
         ids = self._selection()
-        if ids:
-            self.history.do(CompositeCommand([RemoveCommand(self.model, i) for i in ids]))
+        if ids and self.history.do(CompositeCommand([RemoveCommand(self.model, i) for i in ids])):
             self.set_status(f"Deleted {len(ids)} widget(s)")
 
     def select_all(self):
@@ -378,7 +377,8 @@ class App(ctk.CTk):
                 g["slot"] = tab
             commands.append(AddSubtreeCommand(self.model, nodes, parent_id))
             roots.append(root_id)
-        self.history.do(CompositeCommand(commands))
+        if not self.history.do(CompositeCommand(commands)):
+            return
         self.canvas_panel.select_many(roots)
         self.set_status(f"Added {len(roots)} cop{'y' if len(roots) == 1 else 'ies'}")
 
@@ -388,7 +388,8 @@ class App(ctk.CTk):
         if cmd is None:
             self.set_status("Select 2+ top-level widgets to group")
             return
-        self.history.do(cmd)
+        if not self.history.do(cmd):
+            return
         self.canvas_panel.select(frame.id)
         self.set_status("Grouped")
 
@@ -400,8 +401,8 @@ class App(ctk.CTk):
         if cmd is None:
             self.set_status("Select a group (frame) to ungroup")
             return
-        self.history.do(cmd)
-        self.set_status("Ungrouped")
+        if self.history.do(cmd):
+            self.set_status("Ungrouped")
 
     # --- custom components ------------------------------------------------
     def save_selected_as_component(self):
@@ -431,7 +432,8 @@ class App(ctk.CTk):
         g.pop("slot", None)
         if slot:
             g["slot"] = slot
-        self.history.do(AddSubtreeCommand(self.model, nodes, parent_id))
+        if not self.history.do(AddSubtreeCommand(self.model, nodes, parent_id)):
+            return None
         self.canvas_panel.select(root_id)
         self.set_status(f"Added component '{name}'")
         return root_id
@@ -469,7 +471,8 @@ class App(ctk.CTk):
             props=dict(spec["defaults"]),
             geometry={"manager": "place", "x": int(x), "y": int(y), "width": w, "height": h},
         )
-        self.history.do(AddCommand(self.model, node, node.parent_id))
+        if not self.history.do(AddCommand(self.model, node, node.parent_id)):
+            return None
         self.canvas_panel.select(node.id)
         self.set_status(f"Added {type_key}")
         return node
@@ -538,7 +541,7 @@ class App(ctk.CTk):
     def _load_model(self, model: ProjectModel, path=None, saved=True):
         self.canvas_panel.select(None)
         self.model = model
-        self.history = HistoryManager(model)
+        self.history = HistoryManager(model, self._program_is_read, self._update_program)
         self.project_path = path
         self._saved_state = self._state() if saved else None
         mode = model.settings.get("appearance", "dark")
@@ -592,7 +595,13 @@ class App(ctk.CTk):
             return
         try:
             code = open(path, encoding="utf-8").read()
-            plan = code_sync.extract(code, self.registry)       # never executes the file
+            model = ProjectModel()
+            keep = source_sync.can_keep(code)                   # nothing here executes the file
+            plan = code_sync.extract(code, self.registry)
+            if keep and plan.own_window:
+                plan = source_sync.load(model, code, self.registry)
+            else:
+                plan.apply_to(model)
         except SyntaxError as e:
             messagebox.showerror("Import failed", f"Could not parse the file:\n{e}")
             self.set_status("Import failed: syntax error", error=True)
@@ -600,10 +609,8 @@ class App(ctk.CTk):
         except Exception as e:
             messagebox.showerror("Import failed", str(e))
             return
-        model = ProjectModel()
-        plan.apply_to(model)
         self._load_model(model, saved=False)
-        self.set_status(f"Imported {len(plan.nodes)} widget(s). Your other code is in Custom Code.")
+        self.set_status(f"Imported {len(plan.nodes)} widget(s). Your code is kept in Custom Code.")
         self._report_code_widgets(plan)
 
     def move_code_to_design(self):
@@ -620,6 +627,11 @@ class App(ctk.CTk):
                     "Yes: replace the current design\nNo: keep it and add the new widgets\n\nYou can undo this.", parent=self)
                 if replace is None:
                     return
+            if own_window and (replace or not existing) and source_sync.can_keep(code):
+                program = source_sync.with_start(code)          # kept whole; the design is a view of it
+                source_sync.read(program, self.registry)
+                self._show_program(program)
+                return
             plan = code_sync.extract(code, self.registry, () if replace else existing)
         except code_sync.CodeSyncError as e:
             self._show_code_problem(e.line, e.message)
@@ -639,6 +651,51 @@ class App(ctk.CTk):
         self.set_status(f"Moved {len(plan.nodes)} widget(s) to the design. Your other code is in Custom Code.")
         self._report_code_widgets(plan)
 
+    # --- imported programs (see source_sync) -------------------------------
+    def _show_program(self, code):
+        """Make the design show ``code``, as one undo step."""
+        plans = []
+        self.history.do(MoveCodeCommand(self.model, lambda: plans.append(
+            source_sync.load(self.model, code, self.registry, start=False))), check=False)
+        self.canvas_panel.canvas.focus_set()
+        self.set_status(f"The design shows {len(plans[0].nodes)} widget(s) of your program. Your code is kept.")
+        self._report_code_widgets(plans[0])
+
+    def _update_program(self) -> bool:
+        """Write a design change into the program; False, with the reason shown, if that is not safe."""
+        try:
+            source_sync.update(self.model, self.registry)
+        except code_sync.CodeSyncError as e:
+            self.set_status(f"Not changed. Line {e.line} of your code: {e.message}", error=True)
+            return False
+        return True
+
+    def _program_is_read(self) -> bool:
+        """The design may only change while it shows what Custom Code says."""
+        self.code_editor.store_typing()
+        if source_sync.is_current(self.model, self.registry):
+            return True
+        if self.read_typing():
+            self.set_status("The design now shows your latest code. Please repeat the change.")
+        return False
+
+    def read_typing(self) -> bool:
+        """Show a program that was edited as text in the design; False if it cannot be read yet."""
+        model, code = self.model, self.model.custom_code
+        if source_sync.is_current(model, self.registry):
+            return True
+        try:
+            source_sync.read(code, self.registry)
+        except (SyntaxError, code_sync.CodeSyncError) as e:
+            line, why = (e.line, e.message) if isinstance(e, code_sync.CodeSyncError) else (e.lineno or 1, e.msg)
+            self.set_status(f"The design waits for your code. Line {line}: {why}", error=True)
+            return False
+        return self.history.do(MoveCodeCommand(
+            model, lambda: source_sync.load(model, code, self.registry, start=False)), check=False)
+
+    def code_problems(self, code):
+        return code_sync.problems(code, program=self.model.source is not None)
+
     def _report_code_widgets(self, plan):
         if plan.notes:
             messagebox.showinfo("Some parts stay in your code", "These still run in the preview and the exported app, "
@@ -654,7 +711,8 @@ class App(ctk.CTk):
 
     def _code_is_ready(self) -> bool:
         """False, with the line shown, if the custom code cannot work in the app."""
-        found = code_sync.problems(self.model.custom_code)
+        self.code_editor.store_typing()
+        found = self.code_problems(self.model.custom_code)
         if found:
             self._show_code_problem(*found[0])
         return not found
@@ -719,6 +777,14 @@ class App(ctk.CTk):
         app_path = os.path.join(d, "app.py")
         try:
             existing = self._read(app_path)
+            if self.model.source is not None:           # app.py is the whole program
+                if not self._code_is_ready() or existing not in (None, self.model.custom_code) and not messagebox.askyesno(
+                        "Replace app.py?", f"{app_path}\nalready exists. Replace it with your program from the studio?",
+                        parent=self):
+                    return
+                code_generator.export_project(self.model, self.registry, d, overwrite_app=True)
+                self.set_status(f"Exported to {d}")
+                return
             if not existing and not self._code_is_ready():      # an existing app.py keeps its own code
                 return
             code_generator.export_project(self.model, self.registry, d, existing_app=existing)
@@ -735,7 +801,7 @@ class App(ctk.CTk):
         if not path:
             return
         try:
-            existing = self._read(path)
+            existing = self._read(path) if self.model.source is None else None
             if not existing and not self._code_is_ready():
                 return
             src = code_generator.generate_single_file(self.model, self.registry, existing)
@@ -771,9 +837,16 @@ class App(ctk.CTk):
     # --- view -------------------------------------------------------------
     def cmd_theme(self, value: str):
         """The designed app's appearance (the studio itself is always dark)."""
+        old = self.model.settings.get("appearance", "dark")
+        ready = self._program_is_read()
+        self.model.settings["appearance"] = value.lower()
+        if not ready or not self._update_program():
+            self.model.settings["appearance"] = old
+            self.toolbar.theme_menu.set(old.capitalize())
+            return
         ctk.set_appearance_mode(value.lower())
         self.toolbar.theme_menu.set(value)
-        self.model.set_settings(appearance=value.lower())
+        self.model._notify()
         self.set_status(f"App theme: {value}")
 
     def cmd_zoom(self, step):

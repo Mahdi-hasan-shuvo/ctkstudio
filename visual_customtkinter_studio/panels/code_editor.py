@@ -270,6 +270,8 @@ class CodeEditor(ctk.CTkFrame):
         self._line_map: dict[int, int] = {}
         self._loading = False
         self._intel_job = None
+        self._read_job = None
+        self._is_program = False
         self.font = tkfont.Font(family=T.MONO_FAMILY, size=11)
 
         self._build_header()
@@ -389,6 +391,8 @@ class CodeEditor(ctk.CTkFrame):
         shown = self.views["custom"].get()
         if self.app.model.custom_code != ("" if shown.strip() == _PLACEHOLDER.strip() else shown):
             self.load_project()
+        elif self._is_program != (self.app.model.source is not None):
+            self._refresh_intel()               # the same text now has other rules
 
     def refresh_generated(self):
         if self._mode != "generated":           # regenerated when the tab is opened
@@ -398,6 +402,18 @@ class CodeEditor(ctk.CTkFrame):
         except Exception as e:
             src = f"# Code generation failed: {e}\n"
         self.views["generated"].set(src)
+
+    def store_typing(self):
+        """Put text that Tk has not reported yet into the model."""
+        self._on_modified()
+
+    def _read_typing(self):
+        """Typing paused: an imported program is read again."""
+        self._read_job = None
+        if self.app.canvas_panel._op:           # not in the middle of a drag
+            self._read_job = self.after(300, self._read_typing)
+        elif self.app.model.source is not None:
+            self.app.read_typing()
 
     def _on_modified(self, _event=None):
         view = self.views["custom"]
@@ -412,13 +428,17 @@ class CodeEditor(ctk.CTkFrame):
         if self._intel_job:
             self.after_cancel(self._intel_job)
         self._intel_job = self.after(120, self._refresh_intel)
+        if self._read_job:
+            self.after_cancel(self._read_job)
+        self._read_job = self.after(800, self._read_typing) if self.app.model.source is not None else None
 
     def _refresh_intel(self):
         self._intel_job = None
         view = self.views["custom"]
         view.refresh()
         code = view.get()
-        found = code_sync.problems(code)
+        self._is_program = self.app.model.source is not None
+        found = self.app.code_problems(code)
         err = found[0] if found else None
         if not C.syntax_error(code):                             # keep the last good list while typing
             self._defs = C.list_defs(code)
@@ -431,7 +451,7 @@ class CodeEditor(ctk.CTkFrame):
     def _check_widgets(self, code, err):
         """Offer to move widget code to the design, or say why that is not possible."""
         text, button, color = f"⚠ line {err[0]}: {err[1]}" if err else "", "", T.DANGER
-        if "CTk" in code or "mainloop" in code:
+        if self.app.model.source is None and ("CTk" in code or "mainloop" in code):
             try:
                 plan = code_sync.extract(code, self.app.registry)
             except code_sync.CodeSyncError as e:        # only a problem if the code cannot stay as it is
@@ -455,7 +475,9 @@ class CodeEditor(ctk.CTkFrame):
         if self._intel_job:
             self.after_cancel(self._intel_job)
         self._refresh_intel()
-        if self.move_btn.cget("text"):
+        if self.app.model.source is not None:
+            self.app.read_typing()
+        elif self.move_btn.cget("text"):
             self.app.move_code_to_design()
 
     def _jump_to_def(self, value):

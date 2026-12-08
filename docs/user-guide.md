@@ -61,14 +61,19 @@ the rest of the file runs.
 
 ### Pasting a program
 
-Paste a CustomTkinter program, or only some widget code, and its widgets appear on the canvas. For code you type, use the
-**Move widgets to the design** button under the editor. The code is read, never run:
+Paste a complete CustomTkinter program and its widgets appear on the canvas. The code is read, never run, and **the
+program stays yours**: Custom Code shows all of it, and exports write that same file.
 
-- Widgets created with plain values move to the canvas with their layout, along with the window's title, size and theme.
-- Your functions are kept as they are, and the other start-up code goes into `setup(self)`.
-- Loops over plain values become separate widgets. What the studio cannot read, such as other loops, stays in your code and still runs. A list gives the lines.
+- A change in the designer rewrites only that widget's code: moving changes its layout call, a new label its `text`.
+- Edits you type in Custom Code appear on the canvas when you pause.
+- A change that cannot be written safely is refused, with the line. For example, a widget your functions still use cannot
+  be deleted, and a widget with a name in your code is renamed there.
+- Editing one widget made in a loop writes that loop out as separate statements.
+- What the studio cannot read stays in your code and still runs. A list gives the lines.
 
-Comments directly above a moved widget are removed with its line. `Ctrl+Z` on the canvas undoes the whole move.
+**Only some widget code**, or a program added to a design that already has widgets, is merged into the design instead: the
+widgets move out of the code, and other start-up code goes into `setup(self)`. For code you type, use the **Move widgets to
+the design** button under the editor. `Ctrl+Z` on the canvas undoes either one.
 
 Widgets keep their `pack` or `grid` layout until you drag them or change a position (or a stretched size) in Properties.
 Then they get a fixed position, and widgets packed after them move up.
@@ -136,8 +141,8 @@ the library for every project.
 
 ## Importing existing code
 
-**Import** opens a `.py` file as a new project, in the same way as [pasting a program](#pasting-a-program). Your functions
-go into the Custom Code tab.
+**Import** opens a `.py` file as a new project, in the same way as [pasting a program](#pasting-a-program). The file itself only
+changes if you export over it.
 
 ## Keyboard shortcuts
 

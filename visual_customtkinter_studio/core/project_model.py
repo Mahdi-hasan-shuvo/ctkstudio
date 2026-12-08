@@ -32,6 +32,10 @@ class ProjectModel:
         }
         # user's custom Python for single-file mode; preserved across regen
         self.custom_code = ""
+        # An imported program keeps its own source (see source_sync): `source` is the text the
+        # design was read from, `linked` that text with the visual edits. custom_code shows it.
+        self.source = None
+        self.linked = None
 
     # --- observers ---------------------------------------------------------
     def subscribe(self, callback: Callable[[], None]):

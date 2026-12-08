@@ -612,8 +612,9 @@ class DesignCanvas(ctk.CTkFrame):
             node.geometry.update(old)           # rewind; the command applies it once
             if new != old or parent:
                 edits.append(_GeoEdit(self.model, nid, old, new, parent))
-        if edits:
-            self.app.history.do(edits[0] if len(edits) == 1 else CompositeCommand(edits))
+        if edits and not self.app.history.do(edits[0] if len(edits) == 1 else CompositeCommand(edits)):
+            self.sync()                         # back to where it was
+            return
         if target:
             self.app.set_status(f"Moved into {self.model.get(target[0]).name}")
 
@@ -725,7 +726,8 @@ class DesignCanvas(ctk.CTkFrame):
             geometry["slot"] = slot
         node = new_node(type_key, self.app._unique_name(type_key), parent_id,
                         props=dict(spec["defaults"]), geometry=geometry)
-        self.app.history.do(AddCommand(self.model, node, parent_id))
+        if not self.app.history.do(AddCommand(self.model, node, parent_id)):
+            return None
         self.select(node.id)
         self.canvas.focus_set()
         return node

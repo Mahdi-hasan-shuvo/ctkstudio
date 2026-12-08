@@ -2,6 +2,13 @@
 
 Version numbers follow [Semantic Versioning](https://semver.org/). Before 1.0, minor versions may change behaviour.
 
+## 0.4.1 (2026-12-08)
+
+### Fixed
+- Imported and pasted programs are no longer rebuilt on export. The original source is kept, and a visual edit changes only that widget's code
+- Exporting to a folder with an older `app.py` left out the imported functions
+- A stray comma after `pack`, `grid` or `place` hid the widget
+
 ## 0.4.0 (2026-12-08)
 
 ### Added

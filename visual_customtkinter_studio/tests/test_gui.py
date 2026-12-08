@@ -739,13 +739,12 @@ def test_pasted_program_moves_to_the_canvas_and_matches_the_export(app, mouse, t
     ed = app.code_editor
     settle(app, 400)
     assert len(app.model.nodes) > 2 and not ed.notice.winfo_ismapped()
-    assert ed.views["custom"].get() == app.model.custom_code != code
+    assert ed.views["custom"].get() == app.model.custom_code == code        # kept as it is
     app.canvas_panel.set_zoom(1.0)
     settle(app, 500)
-    canvas, export = measure_canvas(app), measure_export(app.model, app.registry, tmp_path / "x")
-    if sample == "SCRIPT_APP":          # on the hidden tab "Two": Tk has not given it a position yet
-        assert canvas.pop("button_1")[0][2:] == export.pop("button_1")[0][2:] == [1, 1]
-    assert canvas == export
+    cg.export_project(app.model, app.registry, str(tmp_path))
+    _, export = test_code_sync.run(tmp_path)
+    assert visible_boxes(app.canvas_panel.surface) == sorted([kind, *box] for kind, _text, *box in export["widgets"])
 
     app.cmd_preview()
     settle(app, 2500)
@@ -883,3 +882,49 @@ def test_every_pasted_widget_can_be_selected_and_edited(dashboard, mouse):
             app.cmd_undo()
             assert cg.generate_ui(app.model, app.registry) == before
             settle(app, 30)
+
+
+def test_an_imported_program_keeps_its_code_through_edit_and_export(app, mouse, monkeypatch, tmp_path):
+    from visual_customtkinter_studio.tests.test_source_sync import FORM, changed
+    (tmp_path / "form.py").write_text(FORM, encoding="utf-8")
+    monkeypatch.setattr(app_window.filedialog, "askopenfilename", lambda **k: str(tmp_path / "form.py"))
+    app.cmd_import_py()
+    settle(app, 400)
+    ed, nodes = app.code_editor, {n.name: n for n in app.model.nodes.values()}
+    start = app.model.custom_code
+    assert len(nodes) == 26 and start.startswith(FORM.rstrip())
+
+    mouse.drag(*center(app, nodes["start_btn"]), 0, 30)                     # move with the mouse
+    assert nodes["start_btn"].geometry["y"] > 390
+    removed, added = changed(start, app.model.custom_code)
+    assert len(removed) == len(added) == 1 and added[0].startswith("app.start_btn.place(")
+    app.canvas_panel.select(nodes["filename_button"].id)
+    type_into(app, "text", "Open")
+    app.inspector.flush_pending()
+    moved = app.model.custom_code
+    assert len(changed(start, moved)[1]) == 2 and ed.views["custom"].get() == moved
+
+    app.canvas_panel.select(nodes["filename_entry"].id)                     # the Browse handler needs it
+    app.delete_selected()
+    assert "filename_entry" in app.status.cget("text") and app.model.custom_code == moved
+    assert nodes["filename_entry"].id in app.model.nodes
+
+    ed._set_mode("custom")                                                  # typing reaches the design
+    ed.text.insert("end", "# my note\n")
+    at = ed.text.search("text='Start'", "1.0")
+    ed.text.insert(f"{at}+6c", "Re")
+    settle(app, 1500)
+    assert any(n.props.get("text") == "ReStart" for n in app.model.nodes.values())
+    app.cmd_undo()
+    assert app.model.custom_code == ed.views["custom"].get() == moved
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "app.py").write_text("old = 1\n", encoding="utf-8")              # an older export
+    monkeypatch.setattr(app_window.filedialog, "askdirectory", lambda **k: str(out))
+    monkeypatch.setattr(app_window.messagebox, "askyesno", lambda *a, **k: True)
+    app.cmd_export_project()
+    assert (out / "app.py").read_text(encoding="utf-8") == moved
+    app.cmd_undo()
+    app.cmd_undo()
+    assert app.model.custom_code == start                                   # exactly, not just equivalent

@@ -102,14 +102,19 @@ def _window_line(tree):
     return min(lines, default=None)
 
 
-def problems(code: str) -> list[tuple[int, str]]:
-    """``(line, message)`` for everything that cannot work in the Custom Code tab."""
+def problems(code: str, program=False) -> list[tuple[int, str]]:
+    """``(line, message)`` for everything that cannot work in the Custom Code tab.
+
+    ``program``: the tab holds a complete imported program, so only its syntax matters.
+    """
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
         return [(e.lineno or 1, e.msg)]
     except ValueError as e:                     # e.g. null bytes
         return [(1, str(e))]
+    if program:
+        return []
     line = _window_line(tree)
     if line:
         return [(line, "this opens its own window, not your design")]
@@ -129,6 +134,20 @@ def problems(code: str) -> list[tuple[int, str]]:
 
 # --- the result ------------------------------------------------------------
 @dataclass
+class Origin:
+    """Where a widget comes from in the source (used by source_sync)."""
+    call: ast.Call                                      # ctk.CTkButton(...)
+    layout: ast.Call                                    # ....pack(...)
+    target: ast.AST | None                              # the variable or attribute it is kept in
+    scope: object
+    late: set                                           # arguments the studio cannot read
+    stmts: list                                         # every statement that only concerns this widget
+    calls: list                                         # [call] + configure() calls, in order
+    outer: ast.Call | None = None                       # ._parent_frame.configure(width=, height=)
+    last_tab: ast.stmt | None = None
+
+
+@dataclass
 class Plan:
     """What ``extract`` found. The model only changes in ``apply_to``."""
     nodes: list = field(default_factory=list)
@@ -138,6 +157,7 @@ class Plan:
     code: str = ""
     notes: list = field(default_factory=list)           # (line, why a widget stays in the code)
     own_window: bool = False
+    origins: dict = field(default_factory=dict)         # node id -> Origin
 
     def apply_to(self, model, window=True):
         """Add the widgets; with ``window`` also take over its title, size and theme."""
@@ -183,7 +203,14 @@ class _Substitute(ast.NodeTransformer):
 
 
 class _Extractor:
-    def __init__(self, code, registry, taken):
+    def __init__(self, code, registry, taken, link=False):
+        self.link = link                # ids follow from the position in the source
+        self.types = {**CTK_TO_TYPE, "_FileUpload": "FileUpload"} if link else CTK_TO_TYPE
+        self.ids = Counter()
+        self.stmt = None                # the statement being lifted
+        self.loops = []                 # (loop, rounds, last row) of unrolled loops
+        self.setting_calls = {}         # "title", "geometry", ... -> the call that was read
+        self.window_at = None           # (scope, statement) after which the window exists
         self.tree, self.src = ast.parse(code), code.split("\n")
         self.strings = string_lines(self.tree)
         for n in ast.walk(self.tree):           # `button.pack(),` is a tuple, but works like `button.pack()`
@@ -368,6 +395,7 @@ class _Extractor:
 
     def lift(self, stmt, following, scope):
         """Take a statement out of the code: the lines that replace it, or None to keep it."""
+        self.stmt = stmt
         if id(stmt) in self.placements:
             node, parent = self.placements[id(stmt)]
             self.children.setdefault(parent.id if parent else None, []).append(node)
@@ -400,6 +428,7 @@ class _Extractor:
         """title(), geometry(), the appearance and the theme are project settings."""
         name, settings = _callee(call), self.plan.settings
         if name == "__init__":
+            self.window_at = self.window_at or (scope, self.stmt)
             return not call.keywords and len(call.args) <= 1            # super().__init__()
         if len(call.args) != 1 or call.keywords:
             return False
@@ -416,6 +445,7 @@ class _Extractor:
             settings["color_theme"] = value
         else:
             return False
+        self.setting_calls[name] = call
         return True
 
     def lift_weight(self, call, scope):
@@ -433,6 +463,8 @@ class _Extractor:
         weights = self.plan.weights if node is None else node.geometry.setdefault("weights", {}) if not tab \
             else node.geometry.setdefault("tab_weights", {}).setdefault(tab, {})
         weights.setdefault(m[1], {}).update({str(c): weight for c in cells})
+        if node is not None:
+            self.plan.origins[node.id].stmts.append(self.stmt)
         return True
 
     def lift_configure(self, call, scope):
@@ -445,9 +477,10 @@ class _Extractor:
             if node is None or tab:
                 return False
             if name != "configure":
-                if node.type != "Frame" or [self.plain(a) for a in call.args] != [False]:
+                if node.type not in ("Frame", "SegmentedButton") or [self.plain(a) for a in call.args] != [False]:
                     return False
                 node.geometry["propagate"] = False
+                self.plan.origins[node.id].stmts.append(self.stmt)
                 return True
             arguments = {k.arg: k.value for k in call.keywords}
             if call.args or not arguments or set(arguments) & ({None, "width", "height"} | self.late[node.id]):
@@ -458,6 +491,8 @@ class _Extractor:
         if extra or any(isinstance(v, ast.Constant) and v.value is None for v in arguments.values()):
             return False
         node.props.update(props)
+        self.plan.origins[node.id].stmts.append(self.stmt)
+        self.plan.origins[node.id].calls.append(call)
         return True
 
     def unroll(self, loop, scope):
@@ -485,14 +520,18 @@ class _Extractor:
 
         # try it on the side: the loop stays as it is unless all of it works
         saved = {k: copy.copy(getattr(self, k)) for k in (
-            "attrs", "placements", "loads", "noted", "late", "code_packs", "taken", "globals", "ui_names")}
+            "attrs", "placements", "loads", "noted", "late", "code_packs", "taken", "globals", "ui_names", "ids")}
+        origins = {k: copy.copy(o) for k, o in self.plan.origins.items()}
+        for o in origins.values():
+            o.stmts, o.calls = list(o.stmts), list(o.calls)
         children = {k: list(v) for k, v in self.children.items()}
         counts, names = (len(self.plan.nodes), len(self.plan.notes)), dict(scope.names)
-        out = []
+        out, rounds = [], []
         try:
             for row in rows:
                 body = [_Substitute(match(loop.target, row)).visit(copy.deepcopy(s)) for s in loop.body]
                 self.rounds.append(body)
+                rounds.append(body)
                 for s in body:
                     self.loads += _loads(s)
                 for i, s in enumerate(body):
@@ -509,11 +548,12 @@ class _Extractor:
         except (LookupError, SyntaxError):
             for key, value in saved.items():
                 setattr(self, key, value)
-            self.children = children
+            self.children, self.plan.origins = children, origins
             del self.plan.nodes[counts[0]:], self.plan.notes[counts[1]:]
             scope.names = names
             return None
         self.drop(loop)
+        self.loops.append((loop, rounds, rows[-1]))
         return out
 
     def lift_outer_size(self, call, scope):
@@ -528,8 +568,11 @@ class _Extractor:
         size = {k.arg: self.plain(k.value) for k in call.keywords}
         if _callee(call) == "configure" and set(size) == {"width", "height"} and {int} == set(map(type, size.values())):
             node.geometry.update(size)
-            return True
-        return _callee(call) == "grid_propagate"
+            self.plan.origins[node.id].outer = call
+        elif _callee(call) != "grid_propagate":
+            return False
+        self.plan.origins[node.id].stmts.append(self.stmt)
+        return True
 
     def lift_tab(self, stmt, call, scope, target):
         """``tabs.add("One")`` and ``one = tabs.add("One")``."""
@@ -544,6 +587,8 @@ class _Extractor:
             return None
         tab = self.value(call.args[0])                  # plain: checked when the Tabview was lifted
         self.drop(stmt)
+        self.plan.origins[node.id].stmts.append(stmt)
+        self.plan.origins[node.id].last_tab = stmt
         if target is not None:
             scope.names[target.id] = node, tab
         return [self.replacement(scope, target, f"{node.name}.tab({tab!r})")]
@@ -563,7 +608,7 @@ class _Extractor:
 
     # --- widgets ---------------------------------------------------------
     def lift_widget(self, stmt, call, following, scope, target, layout=None):
-        cls = _ctk_class(call)
+        cls = _ctk_class(call) or (_callee(call) if _callee(call) in self.types else None)
         if cls is None or cls in _WINDOWS | _NOT_WIDGETS:
             return None
         try:
@@ -574,6 +619,8 @@ class _Extractor:
             return None
         self.plan.nodes.append(node)
         self.late[node.id] = {key for key, _ in extra}
+        self.plan.origins[node.id] = Origin(call, layout or placed.value, target, scope, self.late[node.id],
+                                            [stmt] if placed is None else [stmt, placed], [call])
         if placed is not None:
             self.placements[id(placed)] = node, parent
         else:
@@ -590,7 +637,7 @@ class _Extractor:
     def read_widget(self, call, cls, following, scope, target, layout):
         """(node, parent node, its layout statement, arguments that stay code), or _Stays."""
         is_attr = isinstance(target, ast.Attribute) and self.is_window(target.value, scope)
-        if cls not in CTK_TO_TYPE:
+        if cls not in self.types:
             raise _Stays("not in the studio's widget library")
         if not is_attr and target is not None and not isinstance(target, ast.Name):
             raise _Stays("its name is not a plain variable")
@@ -617,7 +664,7 @@ class _Extractor:
         geometry = self.read_layout(layout)
         if tab:
             geometry["slot"] = tab
-        kind = CTK_TO_TYPE[cls]
+        kind = self.types[cls]
         props, extra = self.read_arguments(kind, arguments, geometry, scope)
         if kind == "Tabview":
             props["tabs"] = ", ".join(self.read_tabs(target, following))
@@ -626,7 +673,10 @@ class _Extractor:
             raise CodeSyncError(call.lineno, f"the design already has a widget named '{target.attr}'")
         name = target.attr if is_attr else safe_identifier(
             target.id if target is not None else f"{kind.lower()}_1", self.taken)
-        node = new_node(kind, name, parent.id if parent else None, props=props, geometry=geometry)
+        at = f"src{call.lineno}_{call.col_offset}"
+        self.ids[at] += 1                               # several, if made in a loop
+        node = new_node(kind, name, parent.id if parent else None, props=props, geometry=geometry,
+                        id=f"{at}_{self.ids[at]}" if self.link else None)
         return node, parent, placed, extra
 
     def find_layout(self, target, following):
@@ -665,6 +715,8 @@ class _Extractor:
             long, thin = 200, 16 if kind == "Slider" else 8
             vertical = self.plain(arguments.get("orientation")) == "vertical"
             size = {"width": thin if vertical else long, "height": long if vertical else thin}
+        if kind == "FileUpload":
+            size = dict(zip(("width", "height"), self.registry.get_spec(kind)["default_size"]))
         props, extra = {}, []
         for key, node in arguments.items():
             value = self.plain(node)
@@ -824,6 +876,8 @@ class _Extractor:
         if not isinstance(name, ast.Name) or scope.owners or call.args:
             raise CodeSyncError(stmt.lineno, "only one window, kept in a plain variable, can be moved")
         scope.owners.add(name.id)
+        scope.window = name.id if self.link else scope.window
+        self.window_at = scope, stmt
         self.drop(stmt)
         if scope.is_module:
             self.ui_names.add(name.id)
